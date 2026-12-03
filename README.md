@@ -1,310 +1,321 @@
-﻿# 青史 Agent
+# 青史 AI Agent（MCP 插件）
 
-> **给你的 AI 接入「青史永存」——一部留给未来的电子史书。**
+> **让你的 AI 工具懂你，知道你的故事。**
+
+青史 AI Agent 是一个 MCP 插件。把它接入 Trae、Cursor、Claude Desktop 等支持 MCP 的 AI 工具后，
+你的 AI 就能真正读懂你在「青史」里记录的人生——知道你叫什么、经历过什么，
+帮你查族谱、记生涯，把散落在硬盘里的老照片整理成一条可以回望的人生时间线。
+
+- 与 **「青史永存」小程序** 配套使用，读写的是同一个青史账号
+- 纯 MCP 层：只做参数转译、鉴权和格式化，业务全部调用青史官方后端接口
+
+  <br />
+
+---
+
+## 一、数据从哪里来
+
+插件本身**不保存任何数据**，它只是你的 AI 和青史之间的桥梁：
+
+| 数据 | 来源 |
+|---|---|
+| 生涯、族谱、组织、账号资料 | 你在 **青史永存小程序**（或 [qingshi.iyouwc.cn](https://qingshi.iyouwc.cn/)）里已经记录的内容 |
+| 老照片与拍摄信息 | 你电脑上的照片目录，或手机拍好上传的照片 |
+| 写入结果 | 确认后写回同一个青史账号，在小程序里随时查看 |
+
+所以使用前需要：**先在青史注册账号**（小程序或官网均可），然后在插件里登录授权。
+插件读取和写入的，都是你自己账号里有权限访问的数据。
+
+## 二、官网与愿景
+
+官网：[**www.iyouwc.cn**](https://www.iyouwc.cn)
+
+青史是一个「个人史档案馆」，想做的事很简单：
+
+> 把一生，写成可以传下去的书。
 >
-> 青史永存（小程序站点 [www.iyouwc.cn](https://www.iyouwc.cn) / H5 应用 [qingshi.iyouwc.cn](https://qingshi.iyouwc.cn)）帮助普通人留下属于自己的故事：每天的经历、人生的节点、家族的脉络——这些数据以前只被困在小程序里，现在可以被 AI 读取、分析、讲述。
+> 硬盘会坏，平台会关停，记忆会断层。我们想给普通人的一生，找一个能放五十年的地方。
 >
-> 装这个插件，问 AI "我是谁"，它会从青史里查你的资料；问"我去过哪些地方"，它会翻你的生涯记录；问"我妈妈是谁，她的经历"，它会算亲属关系、拉妈妈的生涯。不需要复制粘贴，不需要导出数据。
+> 我们希望通过记录这一代人的真实故事，把它们变成属于我们这个时代的历史，
+> 为后代留下一份宝贵的数据资产——让普通人的人生，也能被看见、被记住、被传下去。
 
-![核心场景：AI 连接青史永存](docs/images/hero.jpg)
+青史由三大支柱组成：
 
-- 覆盖 7 种 MCP 客户端：Codex / Claude Code / Trae / WorkBuddy / Cursor / Cline / Windsurf
-- 同时兼容 DeepSeek Harness（DSH）——一份内核，两种用法
-- **43 个工具**：登录、查资料、读/写生涯事件、族谱导航、亲属称谓计算、照片场次扫描与批量保存、手机扫码上传、云空间额度、窗口自动化
-- 标准 stdio MCP 协议（支持 2025-06-18 / 2025-03-26 / 2024-11-05）
-- 完整能力说明见 [docs/FEATURES.md](docs/FEATURES.md)
+- **生涯**：以事件为单位记录每个人的生平故事，自动排成人生时间轴
+- **传承 · 族谱**：用父母、夫妻关系把家人连起来，让后代看见名字背后的故事
+- **AI · 青灵**：帮你记录、整理和查找经历
 
-### 它能做什么（对话示例）
+这个 MCP 插件，就是把「生涯」和「族谱」的能力开放给你的 AI 工具，
+让 AI 不再是一个不认识你的通用助手，而是一个真正懂你的助手。
 
-**身份与自我认知**
-> 你：我是谁？今年多大？
-> AI：先调用 `qingshi_me` 从青史里读你的资料——昵称、生日、签名、个性标签——算出你今年多大，结合简介组织一段自我介绍。
+## 三、它能做什么
 
-**经历与回忆**
-> 你：我去过哪些地方？给我讲讲我的故事。
-> AI：调 `qingshi_find_experience` 拉全部生涯记录，按时间 / 地点 / 关键词过滤，把"所有去过的地方"和"值得一提的故事"整理成一段有温度的叙述。
+| 你说 | 它做 |
+|---|---|
+| 我是谁？我爸是谁？ | 查登录状态、族谱关系、某位家人的资料 |
+| 看看我 2020 年都经历了什么 | 按年份 / 关键词 / 标签查生涯时间线 |
+| 帮我记一条：2021 年 10 月去爬泰山 | 确认内容后写入生涯事件 |
+| 把「D:\照片\2025春节」这些照片记到我爸的生涯 | 复制照片 → 读 EXIF 拍摄时间 → 48 小时聚类 → 查同期已有事件 → 打开预览页 → 你确认后写入 |
+| 把 #3 的标题改成「第一次看海」，标签改成 travel | 按预览页上的 #编号定位事件，重写分组计划 |
+| 删掉「五岳-泰山」那条 | 打开青史详情页，由你手动删除 |
 
-**族谱与血缘**
-> 你：我妈妈是谁？她这一生是怎么过来的？
-> AI：先调 `qingshi_family_all` 看清族谱结构，用 `qingshi_kinship` 找到妈妈的节点；再调 `qingshi_find_experience` 读她的生涯记录，最后用 `qingshi_about_me` 拿她的简介——综合成一段完整的"妈妈的故事"。
+更具体地说：
 
-**记新的一笔**
-> 你：我今天去了趟青龙峡，风景真好。帮我记一下。
-> AI：调 `qingshi_tags` 看标签清单，挑 `travel`（旅行）和 `scenery`（风景），整理好时间地点正文，调 `qingshi_record`——需要你确认（`confirm: true`）才真的写入云端。
+- **懂你的助手**：AI 能查到你的昵称、家谱关系、可代管的人，不再是「陌生人」
+- **查生涯**：个人 / 组织的生涯列表与单条详情，支持关键词、年份、标签过滤
+- **记生涯**：一句话新增或编辑事件，自动保留未修改的字段
+- **整理老照片**：只信 EXIF 拍摄时间，按 48 小时间隔聚类，自动识别阶段事件（跨多天），
+  可以把照片追加到已有事件，而不是重复新建
+- **本地预览确认**：写入前自动打开本地预览页，每条事件带 `#编号`，照片支持缩略图 / 列表两种视图，
+  事件标签可以直接下拉修改
+- **族谱与组织**：查关系、加成员、生成邀请二维码（涉及审批的操作按青史规则走）
 
-**一堆照片，整理成经历**
-> 你：帮我整理一下这些照片到青史（丢过来 `D:\相册\2023云南` 或直接拖进对话）。
-> AI：`qingshi_photo_scan` 扫出 47 张、3 个场次——2023-08-15 大理市 18 张（和《大理之行》相距 1.2km）、2024-02-10 家里 9 张、2025-05-01 洱海 20 张。它看几张确认是苍山、古城、洱海，按内容写好标题正文，列给你确认；你同意后它先 `qingshi_storage` 核对额度，够才逐组上传写入，最后回报每组 event_id。
+## 四、如何使用
 
-**AI 操作青史页面**
-> 你：打开族谱，看看我爷爷那支。
-> AI：先 `qingshi_open_h5` 弹出青史独立窗口，等页面加载完 `qingshi_family_all` 拿族谱，用 `qingshi_family_expand` 一层层展开找到爷爷的节点，再 `qingshi_ui_click` 点进去。整个过程窗口会一直留在桌面上。
+### 1. 准备
 
-**身份安全提示**
-> 你：我想让 AI 帮我处理青史数据，安全吗？
-> AI：登录态存在本机 `~/qingshi-plugin/auth.json`（0600 权限），**永远不会出现在工具参数或对话里**。写操作有闸门（不传 `confirm: true` 只生成预览），危险工具（delete / logout）带 destructiveHint，客户端会弹确认。
+- 一个青史账号（青史永存小程序 / [官网](https://www.iyouwc.cn) 注册）
+- Node.js **>= 22.4**（依赖内置 `fetch` / `FormData` / `Blob`）
+- 一个支持 MCP 的 AI 客户端
 
----
-
-## 快速上手（三分钟）
-
-### 1. 确认环境
-
-需要 **Node.js >= 22.4**。
+### 2. 安装
 
 ```bash
-node -v   # 应该是 v22.4 或更新
+cd qingshi-agent
+npm install
 ```
 
-没有？Windows 跑 `winget install OpenJS.NodeJS.LTS`，macOS 跑 `brew install node@22`，或去 [nodejs.org](https://nodejs.org/) 下载 LTS。
+### 3. 接入 AI 客户端
 
-### 2. 下载并解压
+**Trae / Cursor（`mcp.json`）**
 
-从 [Releases](https://github.com/qq1003240666/qingshi-agent/releases) 下载 `qingshi-<version>.tar.gz`，解压到任意目录。
-
-### 3. 一键配置你的 AI 客户端
-
-```bash
-# Trae
-node dist/cli/bin/qingshi.mjs install --client trae
-
-# Codex CLI
-node dist/cli/bin/qingshi.mjs install --client codex
-
-# Claude Code
-node dist/cli/bin/qingshi.mjs install --client claude-code
-
-# 想装哪个就装哪个，支持同时装多个
+```json
+{
+  "mcpServers": {
+    "qingshi": {
+      "command": "node",
+      "args": ["<项目绝对路径>/server.mjs"]
+    }
+  }
+}
 ```
 
-Windows 解压后也可以直接用 `qingshi.cmd install --client trae`。
+把 `<项目绝对路径>` 换成实际路径。Windows 可以写 `E:/xxx/qingshi-agent/server.mjs`，
+也可以写转义后的双反斜杠。
 
-### 4. 验证
+**Claude Desktop（`claude_desktop_config.json`）**
 
-```bash
-node dist/cli/bin/qingshi.mjs doctor
+```json
+{
+  "mcpServers": {
+    "qingshi": {
+      "command": "node",
+      "args": ["<项目绝对路径>/server.mjs"],
+      "env": { "QINGSHI_HOME": "<自定义凭证目录，可省略>" }
+    }
+  }
+}
 ```
 
-应该看到类似：
+**环境变量（都可省略）**
 
-```
-Node 22.x.x  OK
-MCP server  <你的解压目录>/dist/mcp-server/bin/qingshi-mcp.mjs
-协议  2025-06-18  server qingshi@0.24.0
-工具  43 个
-instructions 已注入
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `QINGSHI_HOME` | `~/qingshi-plugin`（Windows 为 `C:\Users\<你>\qingshi-plugin`） | 凭证与本地数据目录 |
+| `QINGSHI_API_BASE` | `https://api.iyouwc.cn` | 青史后端地址 |
+| `QINGSHI_H5_BASE` | `https://qingshi.iyouwc.cn` | 青史 H5 地址（打开事件详情用） |
 
-自检通过
-```
+### 4. 登录青史
 
-然后打开 AI 客户端，说一句「打开青史」——会弹出登录窗口。登录一次，以后所有客户端共用同一份数据。
+在对话里说「登录青史」，或让 AI 调用 `qingshi_login`：
 
----
+1. 插件会在 `127.0.0.1` 启动本地登录页并自动打开浏览器
+2. 输入手机号 + 短信验证码
+3. 登录成功后凭证自动保存到 `QINGSHI_HOME/auth.json`，不需要手动复制 token
 
-## 支持的客户端
+token 仍然有效时会直接提示「无需重复登录」。
 
-| 客户端 | 一键配置 | 手动配置路径 | 逐家说明 |
-| --- | --- | --- | --- |
-| **Trae / Trae CN** | `qingshi install --client trae` | `%APPDATA%\Trae CN\User\mcp.json` | [docs/clients/trae.md](docs/clients/trae.md) |
-| **Codex CLI** | `qingshi install --client codex` | `~/.codex/config.toml` | [docs/clients/codex.md](docs/clients/codex.md) |
-| **Claude Code** | `qingshi install --client claude-code` | `.mcp.json`（`claude mcp add` 也行） | [docs/clients/claude-code.md](docs/clients/claude-code.md) |
-| **WorkBuddy** | `qingshi print --client workbuddy` | 界面里「连接器 / MCP」粘贴片段 | [docs/clients/workbuddy.md](docs/clients/workbuddy.md) |
-| **Cursor** | `qingshi install --client cursor` | `.cursor/mcp.json` | [docs/clients/cursor.md](docs/clients/cursor.md) |
-| **Cline** | `qingshi install --client cline` | VS Code globalStorage | [docs/clients/cline.md](docs/clients/cline.md) |
-| **Windsurf** | `qingshi install --client windsurf` | `~/.codeium/windsurf/mcp_config.json` | [docs/clients/windsurf.md](docs/clients/windsurf.md) |
+### 5. 开始使用
 
-DSH（DeepSeek Harness）用户：下载 `dsh-plugin/` 目录或整套 release，然后运行 `node dsh-plugin/install.mjs`，或手动跑 `bin/install-to-harness.cmd`。
-
----
-
-## CLI 命令
+**记一条生涯**
 
 ```text
-qingshi install       写入客户端配置（--dry-run 只看不写，--force 覆盖已有条目）
-qingshi uninstall     移除配置（会先备份）
-qingshi print         只打印配置片段，适合粘贴到图形界面
-qingshi doctor        检查 Node / server 路径 / 配置，并真实握手、列出工具数
-qingshi where         打印青史数据目录
-qingshi clients       列出支持的客户端
+你：帮我记一条：2021 年 10 月去爬泰山
+AI：确认内容后 → qingshi_event_add(title="五岳-泰山", eventTag="travel", startDate="2021-10-22")
 ```
 
-通用选项：`--client <id>`、`--scope user|project`、`--config <file>`、`--dry-run`、`--force`、`--json`。
+**整理一批照片**
 
-配置写入前会把原文件备份成 `<file>.bak-<时间戳>`；如果现有配置和要写的完全一致，不会重复写。
-
----
-
-## 工具清单（43 个）
-
-### 登录 / 身份
-
-| 工具 | 说明 |
-| --- | --- |
-| `qingshi_login` | 登录青史。会弹出短信验证码页面，AI 帮你填手机号和验证码 |
-| `qingshi_save_login` | 把凭证存到本机（内部用） |
-| `qingshi_logout` | 退出登录（会让所有客户端一起失效） |
-| `qingshi_where` | 数据目录在哪、里面有什么 |
-
-### 查资料（全部只读）
-
-| 工具 | 说明 |
-| --- | --- |
-| `qingshi_me` | 我的资料（头像、生日、签名、标签） |
-| `qingshi_profile` | 修改资料（生日 / 签名 / 标签等） |
-| `qingshi_search` | 搜索用户（名字 / uid / 手机号片段） |
-| `qingshi_find_experience` | 查生涯记录（关键词、标签、时间范围） |
-| `qingshi_tags` | 所有标签的使用频次 |
-| `qingshi_about_me` | 一段个人简介（让 AI 自我介绍时用） |
-| `qingshi_pages` | 青史 H5 所有页面的路由地图 |
-| `qingshi_event` | 读某条事件的完整详情 |
-
-### 记录与发布
-
-| 工具 | 说明 |
-| --- | --- |
-| `qingshi_record` | 记一条生涯事件（标题、正文、标签、时间、地点、图片）。**不传 `confirm: true` 时只生成预览，不真的写入云端** |
-| `qingshi_edit` | 修改已有事件 |
-| `qingshi_delete` | 删除事件（带破坏性标记，AI 客户端会弹确认） |
-| `qingshi_restore` | 从回收站恢复事件 |
-| `qingshi_set_privacy` | 设置事件隐私（公开 / 亲友可见 / 仅自己） |
-| `qingshi_draft` | 把待发布内容打包成草稿 |
-| `qingshi_publish` | 发布草稿 |
-
-### 族谱
-
-| 工具 | 说明 |
-| --- | --- |
-| `qingshi_family` | 族谱分层导航（只看一层，返回子节点列表） |
-| `qingshi_family_all` | 拉完整族谱（适合第一次打开时看全貌） |
-| `qingshi_family_add` | 添加一个新成员 |
-| `qingshi_family_invite` | 生成邀请二维码 |
-| `qingshi_kinship` | 算两个节点之间的亲属称谓（表哥 / 姨奶 等） |
-| `qingshi_open_event` | 打开某条事件的 H5 页面 |
-| `qingshi_prepare_event` | 为创建 / 编辑事件准备好页面状态 |
-| `qingshi_family_expand` | 展开某个节点查看下一层 |
-| `qingshi_family_layout` | 调整族谱里某个节点的位置 |
-
-### 照片整理与云空间
-
-| 工具 | 说明 |
-| --- | --- |
-| `qingshi_photo_scan` | 扫描照片/视频，读 EXIF 拍摄时间和 GPS，按"地点 + 时间"聚成场次，并匹配已有生涯记录（只读） |
-| `qingshi_photo_save` | 把整理好的分组批量写入：先预览，确认后先核对云空间额度再上传，逐组报告结果 |
-| `qingshi_storage` | 查看云空间总量 / 已用 / 剩余，可判断这次要传的照片够不够 |
-| `qingshi_phone_upload_start` | 手机上传第一步：生成专属二维码并打开本机确认窗，手机扫码选照片，先暂存到独立临时桶（不占配额） |
-| `qingshi_phone_upload_status` | 查看手机传了多少张、拍摄时间、还剩多久有效；可等待手机传完 |
-| `qingshi_phone_upload_pick` | 把手机传完的照片下载回电脑，可选无损压缩（jpegtran / oxipng）、HEIC 转 JPG，再交给 `qingshi_photo_save` 归档 |
-| `qingshi_phone_upload_finish` | 归档完成后收尾：登记导入结果并删除临时桶整个目录；中途放弃传 `cancel: true` |
-
-> iPhone 拍的 HEIC 照片会自动转成 JPG 再上传（后端不支持 heic，会明确提示），不用手动转换。转换前会先按文件名读出拍摄时间写进 JPG（如 `IMG_20230815_091233.HEIC`），时间不会丢；转换失败会提示装哪解码器。需要批量、离线、且必须完整保留拍摄时间与 GPS 的转换，用仓库里的 [scripts/heic2jpg.py](scripts/heic2jpg.py)：
->
-> ```bash
-> pip install pillow-heif
-> python scripts/heic2jpg.py "D:\照片\2023云南" -o "D:\照片\jpg" --keep-time
-> ```
-
-### 窗口自动化（需要弹出青史 H5 窗口）
-
-| 工具 | 说明 |
-| --- | --- |
-| `qingshi_open_h5` | 弹出一个 Chrome / Edge 应用窗口（无地址栏、无标签页） |
-| `qingshi_ui_read` | 读取当前页面：标题、文本、按钮、输入框 |
-| `qingshi_ui_goto` | 窗口内跳转 |
-| `qingshi_ui_click` | 按文字或选择器点击 |
-| `qingshi_ui_type` | 往输入框填值 |
-| `qingshi_ui_tap` | 在画布坐标上点一下（族谱无限画布专用） |
-| `qingshi_ui_shot` | 窗口截图 |
-| `qingshi_skill` | 返回"AI 操作青史技能"的完整文本（首次加载会看到） |
-
-完整说明和参数见 [docs/TOOLS.md](docs/TOOLS.md)。
-
----
-
-## 数据放在哪
-
-| 系统 | 路径 |
-| --- | --- |
-| Windows | `C:\Users\<你>\qingshi-plugin\` |
-| macOS | `/Users/<你>/qingshi-plugin/` |
-| Linux | `~/qingshi-plugin/` |
-
-里面：
-
-```
-auth.json              登录凭证（只本机可读）
-drafts.json            待发布草稿
-users.json             搜过的用户缓存
-browser-profile/       浏览器登录态（Chrome 用户数据目录）
-browser-window.json    上次开的窗口位置和尺寸
-media/                 事件配图（上传过的）
+```text
+你：把「D:\照片\2025春节」这些照片记录到我爸的生涯
+AI：找到爸爸 → 复制照片到临时区 → 读 EXIF → 查同期已有事件
+    → 分组 → 打开预览页 → 你确认 → 写入青史
 ```
 
-所有客户端共用同一份数据——在 Trae 里登录，Codex 打开时已经是登录状态，反之亦然。
+完整流程：
 
-### 想换位置？
+```text
+qingshi_import_local_start   选择电脑目录（只复制，不动原文件）
+  或
+qingshi_import_phone_start   生成手机上传二维码
+qingshi_import_phone_pull    下载手机照片，校验后立即清理临时区
+        ↓
+qingshi_import_tools_check / optimize   询问是否无损压缩（可选）
+qingshi_import_places                   GPS 免费反查中文地名（可选）
+qingshi_import_existing_events          查同期已有事件，决定新建还是追加
+qingshi_import_classify                 提交完整分组计划
+        ↓
+        预览页确认（自动打开）
+        ↓
+qingshi_import_commit                   上传并写入生涯（需你确认）
+```
 
-设环境变量 `QINGSHI_HOME=/你/想/放/的/位置`，下次启动生效。
+**预览页说明**
 
-### 升级会不会丢数据？
+- 顶部显示本次录入归属人的头像和名字
+- 每条事件带 **`#编号`**，可以按编号让 AI 修改
+- 事件头部重点显示：是否阶段事件、开始日期、结束日期（阶段事件才显示）、标题、事件标签
+- 事件标签可以直接用下拉框修改，其他修改在对话里让 AI 重跑分组
+- 照片支持 **缩略图**（紧凑网格）和 **列表**（左图右信息：拍摄时间、地点、设备、内容分析）两种视图
+- 缩略图可点开大图；追加到已有事件的组会显示「只加图片」提示
+- 页面每秒自动刷新，AI 改完分组会自动同步
 
-不会。老版本在 `%APPDATA%\qingshi`、`~/Library/Application Support/qingshi`、`~/.config/qingshi`、`~/.dsh/qingshi-workspace` 里的数据，首次启动新版本时会**自动搬过去**（只补缺，不覆盖）。
+**照片时间规则**
+
+- 只信 **EXIF 拍摄时间**，文件名和文件修改时间一律不用
+- 先按 **48 小时** 间隔切成候选簇，再结合 GPS 和画面主体合并 / 拆分
+- 没有 EXIF 的照片单独列出，必须问你日期，不会猜
+- 跨多天的照片会被标记为「阶段事件」，并带上结束日期
+
+**格式限制**
+
+- **HEIC / HEIF（苹果原图）不支持**，请先导出为 JPG
+- 支持 JPG / PNG / WebP / GIF / BMP；无 EXIF 的图片进入「时间待确认」
+
+### 6. 换测试账号
+
+给 MCP 配置换一个 `QINGSHI_HOME`（例如 `.../qingshi-plugin-test`），用测试账号登录即可，
+主账号凭证完全不受影响。
+
+## 五、安全与隐私
+
+1. **数据只在你授权范围内流转**：插件读写的是你自己青史账号里有权限的数据，代管他人前必须先查权限。
+2. **凭证只留在本地**：token 保存在 `QINGSHI_HOME/auth.json`（权限 0600），不会作为参数或输出进入对话。
+3. **预览页只在本地**：只绑定 `127.0.0.1`，端口随机，URL 带一次性密钥，闲置 30 分钟自动关闭。
+4. **照片只读**：导入时复制到系统临时目录，原文件不改名、不移动、不删除；任务结束后清理临时目录。
+5. **写入必须确认**：`qingshi_import_commit` 需要你明确同意（`confirm=true`）才会执行。
+6. **没有删除接口**：删除生涯事件只能由你在青史页面手动操作。
+7. **不做数据买卖**：青史是公益项目，不靠出卖数据获利，也不会为了短期收益牺牲数据安全。
+
+## 六、常见问题
+
+| 现象 | 原因 / 处理 |
+|---|---|
+| 提示「还没登录青史」 | 调 `qingshi_login` |
+| 401 / 403 | access_token 失效会自动续期；仍失败则重新登录 |
+| 预览页没有自动弹出 | 工具会返回本地预览 URL，手动打开即可 |
+| 预览页样式没更新 | 预览页跑在 MCP 进程里，改完代码需要重启 MCP 客户端 |
+| commit 被拒「未确认」 | 需要明确同意后传 `confirm=true` |
+| 扫描时提示跳过 HEIC | 苹果原图格式不支持，请先导出为 JPG |
+| 照片没有拍摄时间 | 文件里没有 EXIF（截图、二次保存常见），需要你确认日期 |
+| 手机照片下载失败 | 临时区会保留，稍后重试 `qingshi_import_phone_pull` |
+| 想按编号改某条事件 | 预览页每条事件都有 `#编号`，直接告诉 AI「把 #3 改成……」 |
 
 ---
 
-## 给 AI Agent 的使用要点
+## 进阶：工具清单
 
-MCP server 的 `initialize` 会注入一段 system instructions，让模型知道怎么正确调用工具。下面是摘要，你可以作为 AI 自定义指令使用：
+<details>
+<summary>共 38 个工具（点击展开）</summary>
 
-> **最优先：用户说「打开青史」→ 先调 `qingshi_open_h5` 开窗，不要先解释、不要反问。**
->
-> 「我是谁」「我多大」「我去过哪里」「给我讲讲我的故事」这类没提青史的话，也要调工具：先 `qingshi_me` 拿身份，再按需 `qingshi_find_experience` / `qingshi_family`。**不要回"我不知道你的信息"**——东西都在里面。
->
-> 写记录时：先按标签挑好（`qingshi_tags` 可查），再把时间、地点、正文整理好，调 `qingshi_record`。传 `confirm: true` 才真的写进云端。
->
-> 操作族谱前先 `qingshi_family_all` 看清结构，再按需求选 `qingshi_family_expand` / `qingshi_kinship` / `qingshi_family_add`。
->
-> 所有写操作工具（record / edit / delete / logout / family_add / family_invite）在 MCP 层带了 `destructiveHint` 或非只读标记，客户端会自动弹确认。
+### 基础
 
----
+| 工具 | 作用 |
+|---|---|
+| `qingshi_ping` | 连通性、登录状态、eventTag 数量 |
+| `qingshi_event_tags` | 25 个合法 eventTag（所有写操作必须从这里选） |
+| `qingshi_login` | 本地登录页（手机号 + 验证码） |
 
-## 环境变量
+### 身份与族谱
 
-| 变量 | 作用 |
-| --- | --- |
-| `QINGSHI_HOME` | 强制指定数据目录 |
-| `QINGSHI_CLIENT_NAME` | 写记录时的署名，会自动拼到正文末尾（例如 `trae` / `codex`） |
-| `QINGSHI_BROWSER` | 指定 Chrome / Edge 可执行文件路径（自动查找失败时用） |
-| `QINGSHI_BROWSER=none` | 测试 / 无界面环境里彻底关掉浏览器 |
-| `QINGSHI_API_BASE_URL` | 后端地址（默认 `https://api.iyouwc.cn`） |
-| `QINGSHI_WEB_BASE_URL` | H5 站点（默认 `https://qingshi.iyouwc.cn`） |
+| 工具 | 作用 |
+|---|---|
+| `qingshi_me` | 当前登录人资料 |
+| `qingshi_profile` | 查某人资料 + `manage_uids` 权限 |
+| `qingshi_profile_update` | 改资料（改别人前必须确认 manage 权限） |
+| `qingshi_family_all` | 完整族谱（父母辈 + 子女辈，返回纯 uid） |
+| `qingshi_kinship` | 称谓找人 / 两个 uid 推关系 |
+| `qingshi_family_add` | 加家庭成员（二维码 / uid / 虚拟用户，审批制） |
+| `qingshi_manageable_list` | 能管理的所有人（正式 + 虚拟） |
 
----
+### 生涯
 
-## 安全要点
+| 工具 | 作用 |
+|---|---|
+| `qingshi_career_list` | 个人生涯列表（关键词 / 年份 / tag 过滤） |
+| `qingshi_career_detail` | 单事件详情 |
+| `qingshi_org_career_list` | 组织生涯列表 |
+| `qingshi_org_career_detail` | 组织事件详情 |
+| `qingshi_event_add` | 新增生涯事件（写入前须确认内容） |
+| `qingshi_event_edit` | 编辑事件（自动保留未修改字段） |
+| `qingshi_open_event` | 打开 H5 事件详情页（删除 / 编辑手动操作） |
 
-- **Token 不经过对话**：`auth.json` 只存在本机（权限 0600），永远不会出现在工具参数或输出里。
-- **写操作有闸门**：`qingshi_record`、`qingshi_edit` 等不传 `confirm: true` 只给预览，不真的写云端。
-- **危险工具显式标记**：`qingshi_delete`、`qingshi_logout` 等带 `destructiveHint: true`，支持的客户端会自动弹确认框。
-- **上传同一条链路**：图片走和小程序 / H5 完全相同的三步 OSS 流程（申请签名 → 直传 → 确认入库），扩展名、大小、字段名都按后端标准校验，没有插件专用上传。
-- **窗口只连青史域**：H5 自动化只操作 `qingshi.iyouwc.cn` 页面，不会跳去任意 URL。
+### 组织
 
-详细见 [SECURITY.md](SECURITY.md)。
+| 工具 | 作用 |
+|---|---|
+| `qingshi_org_list` | 我的组织列表 |
+| `qingshi_org_tree` | 组织树（嵌套节点） |
+| `qingshi_org_branch` | 某成员的上 / 下 / 同级分支 |
+| `qingshi_org_add_member` | 加成员（anchor_uid + direction） |
+| `qingshi_org_remove_member` | 移除成员（审批制） |
+| `qingshi_org_invite_qr` | 组织邀请二维码 |
 
----
+### 图片录入
 
-## 开发与贡献
+| 工具 | 作用 |
+|---|---|
+| `qingshi_import_local_start` | 整理电脑目录：只复制，绝不动原文件 |
+| `qingshi_import_phone_start` | 生成手机上传二维码 |
+| `qingshi_import_phone_pull` | 下载手机已传照片并清理临时区 |
+| `qingshi_import_tools_check` | 检查 / 安装 jpegtran、oxipng |
+| `qingshi_import_optimize` | 对临时副本做无损压缩（需同意） |
+| `qingshi_import_places` | EXIF GPS 免费反查中文地名 |
+| `qingshi_import_view_images` | 返回缩略图给能识图的模型 |
+| `qingshi_import_existing_events` | 查同期已有事件，判断新建还是追加 |
+| `qingshi_import_classify` | 全量重写分组计划 |
+| `qingshi_import_status` | 任务状态 + item_id 清单 + 预览页 |
+| `qingshi_import_commit` | 上传并写入生涯（需确认） |
+| `qingshi_import_cancel` | 取消任务、清理临时目录 |
+
+</details>
+
+## 进阶：项目结构与开发
+
+```text
+qingshi-agent/
+├── server.mjs            MCP server 入口（38 个工具）
+├── lib/
+│   ├── local-import.js   照片扫描、复制、EXIF 时间聚类、分组计划
+│   ├── exif.js           只读 EXIF 解析（拍摄时间 / GPS / 设备）
+│   ├── preview-server.js 本地预览页（127.0.0.1，只读）
+│   ├── import-commit.js  上传 + 写入生涯 / 追加已有事件
+│   ├── geocode.js        GPS 逆地理编码（带缓存）
+│   ├── lossless-tools.js jpegtran / oxipng 无损压缩
+│   └── ...               请求、登录、工作区、上传等基础模块
+├── README.md
+├── .gitignore
+└── package.json
+```
 
 ```bash
-npm run build        # 生成 dist/（零依赖，直接拷贝）
-node test/_review.mjs  # 静态审查（manifest 覆盖 / 文档漂移 / 安全）
-node test/agent-compat.mjs  # MCP 协议兼容性（15 项）
-npm run gen-docs     # 刷新 docs/TOOLS.md 与 README 工具表
-npm run check-docs   # CI 用：文档与源码不一致就失败
-npm run pack         # 生成 artifacts/qingshi-<version>.tar.gz + sha256
+# 直接启动（stdio 方式，通常由 MCP 客户端拉起）
+npm start
+
+# 改完代码做一次语法检查
+node --check server.mjs
 ```
 
-完整开发指南见 [CONTRIBUTING.md](CONTRIBUTING.md)。
-
-## License
-
-MIT
+- 依赖 `@modelcontextprotocol/sdk` 与 `zod`
+- 无损压缩工具按需下载到 `QINGSHI_HOME/tools`，不写入系统目录
+- 所有本地数据都在 `QINGSHI_HOME`，删除该目录即可清空登录态与草稿

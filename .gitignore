@@ -1,19 +1,36 @@
+# ── 依赖 ─────────────────────────────────────────────
 node_modules/
-shell/node_modules/
-shell/electron-dist/
-dist/
+
+# ── 本地运行数据 / 凭证（绝不能上传）───────────────
+.qingshi-plugin/
+auth.json
+*.auth.json
+
+# ── 运行时自动下载的压缩工具（jpegtran / oxipng）──
+tools/
+
+# ── 日志与临时文件 ──────────────────────────────────
 *.log
+npm-debug.log*
+yarn-error.log*
+*.tmp
+*.temp
+
+# ── 环境变量 ────────────────────────────────────────
+.env
+.env.*
+!.env.example
+
+# ── 编辑器 / 操作系统 ───────────────────────────────
+.vscode/
+.idea/
 .DS_Store
 Thumbs.db
-.qingshi-electron-profile/
-.qingshi-workspace/
-login-window-profile/
-electron-profile/
-.pack/
+desktop.ini
 
-.npm-cache/
-.pack/
-.tmp/
+# ── 测试与截图产物 ──────────────────────────────────
+coverage/
+.screenshots/
 
-# 运行时数据（测试时 spawn MCP server 产生）
-.qingshi-plugin/
+# ── 历史遗留文件（入口是 server.mjs，此文件未使用）──
+index.js

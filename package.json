@@ -1,44 +1,25 @@
 {
-  "name": "qingshi-agent",
-  "version": "0.24.0",
-  "private": true,
+  "name": "qingshi-agent-v2",
+  "version": "0.25.0",
+  "description": "青史 AI Agent v2 — MCP stdio server only，不保留 DSH / CLI / electron shell",
   "type": "module",
-  "description": "青史 AI 工具集：DSH 插件 + 标准 MCP server + 多客户端配置 CLI",
+  "private": true,
   "license": "MIT",
-  "keywords": [
-    "qingshi",
-    "青史",
-    "ai-tools",
-    "mcp-server",
-    "mcp",
-    "model-context-protocol",
-    "deepseek-harness",
-    "dsh-plugin",
-    "codex",
-    "claude-code",
-    "trae",
-    "cursor",
-    "cline",
-    "windsurf",
-    "workbuddy",
-    "life-diary",
-    "family-tree",
-    "genealogy",
-    "career-timeline",
-    "record"
-  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/qq1003240666/qingshi-agent.git"
+  },
   "engines": {
     "node": ">=22.4"
   },
-  "workspaces": [
-    "packages/*"
-  ],
+  "bin": {
+    "qingshi-mcp-v2": "./server.mjs"
+  },
   "scripts": {
-    "build": "node scripts/build.mjs",
-    "test": "node --test test/*.test.mjs",
-    "gen-docs": "node scripts/gen-docs.mjs",
-    "check-docs": "node scripts/check-docs.mjs",
-    "pack": "node scripts/pack.mjs",
-    "verify": "npm run build && npm test && npm run check-docs"
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
   }
 }
