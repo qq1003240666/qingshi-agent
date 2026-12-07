@@ -1,0 +1,26 @@
+# DeepSeek Harness 组合包（bundle）配置层。
+#
+# 安装方式：
+#   npx -y @deepseek-ai/dsh plugin --profile web add qingshi-agent-v2
+#
+# 安装后 DSH 会按这里的内容插入一个 MCP 客户端实例，
+# 由 npx 拉起本包自带的 MCP Server（bin: qingshi-mcp-v2）。
+# 工具在会话里以 mcp__qingshi__* 命名。
+#
+# 设计约束：
+#   · 不写任何本机绝对路径，避免插件市场的 rows-resolvable 检查失败
+#   · 版本号由 scripts/prepare-dsh-bundle.mjs 在 npm pack / publish 前自动对齐
+- insert:
+    - id: qingshi
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: qingshi
+        transport: stdio
+        command: npx
+        args:
+          - '-y'
+          - 'qingshi-agent-v2@0.26.0'
+        toolCallTimeoutMs: 300000
+        # 需要自定义数据目录时取消注释（默认 ~/qingshi-plugin）：
+        # env:
+        #   QINGSHI_HOME: 'C:/Users/you/qingshi-plugin'

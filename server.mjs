@@ -44,6 +44,7 @@ import { ensurePreviewServer, stopPreviewServer } from './lib/preview-server.js'
 import { commitImport } from './lib/import-commit.js'
 import { reverseGeocode, placeKey } from './lib/geocode.js'
 import { makeThumbnail } from './lib/thumbnail.js'
+import { createUploader } from './lib/upload.js'
 
 // ─── 配置 ────────────────────────────────────────────────────────
 const API_BASE = process.env.QINGSHI_API_BASE || 'https://api.iyouwc.cn'
@@ -80,6 +81,8 @@ const server = new McpServer({
     '青史工具的返回值里出现的 uid、event_id、org_id、session_id、message_id 等标识，',
     '仅供你内部调用后续工具使用。默认不要把任何 ID 展示给用户，除非用户明确询问。',
     '面向用户时请用姓名、亲属关系、组织名、日期、事件标题等自然语言描述。',
+    '当用户用姓名或备注提到某个人时，先用 qingshi_manageable_list / qingshi_friend_list / qingshi_search_user 把称呼解析成 uid；',
+    '只有问题确实需要时才拉取该人的资料或生涯，不要为闲聊批量获取隐私数据；同名或同备注有多个候选时，先列出来让用户确认。',
   ].join(''),
 })
 
@@ -1519,6 +1522,9 @@ server.tool(
   'qingshi_manageable_list',
   `列出当前登录人能管理的**所有人**（正式注册用户 + 虚拟用户，合并）。
 
+🔎 找人提醒：这里只覆盖族谱家人和虚拟用户，**好友（关注/收藏）不在其中**。
+如果没找到目标，请同时调 qingshi_friend_list；只记得手机号/UID 时用 qingshi_search_user。
+
 返回按来源分组：
   【正式用户】来自 family_all（自己族谱里的家人 + 自己）
   【虚拟用户】来自 get_manageable_tmp_user_list（后端虚拟占位）
@@ -1708,7 +1714,8 @@ server.tool(
 但本工具默认是个人生涯。组织生涯请用 qingshi_org_career_list。
 
 参数：
-  targetUid（可选）：查谁的，不填=查自己
+  targetUid（可选）：查谁的，不填=查自己。非本人/非代管时，后端只会返回对方「默认分享」内的事件；
+    所以查好友前可以先调 qingshi_friend_list（checkCareer=true）或用 qingshi_search_user 确认对方是否开放默认生涯。
   keyword（可选）：关键词过滤（标题/内容）
   yearStart / yearEnd（可选）：按年份范围过滤（如 2020 / 2026）
   eventTag（可选）：按 eventTag 过滤（必须从 25 个里选）
@@ -1852,6 +1859,20 @@ server.tool(
     if (ev.of_type === 'organization') parts.push(`归属：组织「${ownerName}」`)
     else if (ownerUid) parts.push(`归属：${ownerName}`)
     if (creatorName && String(ev.uid) !== String(ownerUid)) parts.push(`记录人：${creatorName}`)
+
+    // 共同经历人：share_uids = 已同意，invite_uids = 待确认
+    const shareUids = (Array.isArray(ev.share_uids) ? ev.share_uids : []).map(String)
+    const inviteUids = (Array.isArray(ev.invite_uids) ? ev.invite_uids : []).map(String)
+    const participantUids = Array.from(new Set([...shareUids, ...inviteUids]))
+      .filter((uid) => uid && String(uid) !== String(ownerUid))
+    if (participantUids.length) {
+      const participantProfiles = await fetchProfiles(participantUids)
+      const participantName = (uid) => (participantProfiles.get(String(uid)) || {}).nickname || String(uid)
+      const acceptedNames = shareUids.filter((uid) => participantUids.includes(uid)).map(participantName)
+      const pendingNames = inviteUids.filter((uid) => participantUids.includes(uid)).map(participantName)
+      if (acceptedNames.length) parts.push(`共同经历人：${acceptedNames.join('、')}`)
+      if (pendingNames.length) parts.push(`待确认邀请：${pendingNames.join('、')}`)
+    }
 
     parts.push('')
     parts.push('💡 删除事件：本插件不提供删除，请让用户在 H5 事件详情页手动删除。')
@@ -3971,11 +3992,1665 @@ server.tool(
   }
 )
 
+// ══════════════════════════════════════════════════════════════════
+// Phase 6：时光胶囊（5）
+// 后端：modules/time_capsule/router.py
+//   POST /time_capsule/create | my_list | received_list | detail | mark_read | delete
+// 关键规则（来自产品文档）：
+//   · 解锁前正文与媒体对所有人都不可见（发送人也不行），只保留标题/类型/封面/解锁时间
+//   · 创建后不可修改，只能删除重建；删除仅发送人可做，硬删除并清理媒体、释放配额
+//   · 解锁时间按日期零点判定；选「今天」会立即解锁
+// ══════════════════════════════════════════════════════════════════
+
+const CAPSULE_TYPE_TEXT = {
+  text_only: '文字胶囊',
+  image_only: '图片胶囊',
+  image_text: '图文胶囊',
+  video_capsule: '影像胶囊',
+  mixed_media: '图文胶囊',
+}
+
+function capsuleTypeText(value) {
+  return CAPSULE_TYPE_TEXT[String(value || '').toLowerCase()] || '图文胶囊'
+}
+
+function capsuleCountdown(unlockAt) {
+  const text = String(unlockAt || '').trim()
+  if (!text) return ''
+  const ts = Date.parse(text.replace(' ', 'T'))
+  if (!Number.isFinite(ts)) return ''
+  const days = Math.ceil((ts - Date.now()) / 86400000)
+  if (days <= 0) return '已解锁'
+  return days === 1 ? '明天解锁' : `${days} 天后解锁`
+}
+
+function todayDateText() {
+  const date = new Date()
+  const pad = (value) => String(value).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
+// ─── 39. qingshi_time_capsule_list ────────────────────────────────
+server.tool(
+  'qingshi_time_capsule_list',
+  '查询时光胶囊：我发送的、我收到的或全部。只返回元信息（标题、类型、解锁时间、已读状态），未解锁的正文和媒体不可见。用于查看胶囊列表，或先拿到 capsule_id 再打开详情。',
+  {
+    tab: z.enum(['all', 'mine', 'received']).optional().describe('all=全部（默认），mine=我发送的，received=我收到的'),
+    filter: z.enum(['all', 'locked', 'unlocked', 'unread']).optional().describe('all=全部（默认），locked=待解锁，unlocked=已解锁，unread=未读（只对「我收到的」有效）'),
+  },
+  async ({ tab = 'all', filter = 'all' }) => {
+    const loginErr = await requireLogin()
+    if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
+
+    const matches = (item, direction) => {
+      const unlocked = !!item.is_unlocked
+      if (filter === 'locked' && unlocked) return false
+      if (filter === 'unlocked' && !unlocked) return false
+      if (filter === 'unread') return direction === 'received' && !item.is_read
+      return true
+    }
+
+    let mineList = []
+    let receivedList = []
+
+    if (tab === 'all' || tab === 'mine') {
+      const result = await request.httpRequest('/time_capsule/my_list', {})
+      const err = fmtError(result)
+      if (err) return { content: [{ type: 'text', text: `🔴 查询我发送的胶囊失败：${err}` }] }
+      const data = fmtData(result) || {}
+      mineList = (Array.isArray(data.list) ? data.list : []).filter((item) => matches(item, 'mine'))
+    }
+
+    if (tab === 'all' || tab === 'received') {
+      const result = await request.httpRequest('/time_capsule/received_list', {})
+      const err = fmtError(result)
+      if (err) return { content: [{ type: 'text', text: `🔴 查询我收到的胶囊失败：${err}` }] }
+      const data = fmtData(result) || {}
+      receivedList = (Array.isArray(data.list) ? data.list : []).filter((item) => matches(item, 'received'))
+    }
+
+    const uidSet = new Set()
+    mineList.forEach((item) => (item.receiver_uid_list || []).forEach((uid) => uidSet.add(String(uid))))
+    receivedList.forEach((item) => item.sender_uid && uidSet.add(String(item.sender_uid)))
+    const profiles = await fetchProfiles([...uidSet].filter(Boolean))
+    const nameOf = (uid) => (profiles.get(String(uid)) || {}).nickname || '某位用户'
+
+    const parts = ['🕰 时光胶囊']
+    const idRows = []
+    let no = 0
+
+    if (tab === 'all' || tab === 'mine') {
+      parts.push('', `📤 我发送的（${mineList.length}）`)
+      if (!mineList.length) parts.push('  （没有符合条件的胶囊）')
+      for (const item of mineList) {
+        no += 1
+        const receivers = (item.receiver_uid_list || []).map(nameOf)
+        const receiverText = receivers.length > 3
+          ? `${receivers.slice(0, 3).join('、')} 等 ${receivers.length} 人`
+          : (receivers.join('、') || `${Number(item.receiver_count || 0)} 位接收人`)
+        parts.push(`  ${no}. ${item.title || '(无标题)'} · ${capsuleTypeText(item.content_type)} · ${capsuleCountdown(item.unlock_at) || item.unlock_at || item.unlock_date || '-'} · 收件人：${receiverText} · 创建于 ${String(item.create_time || '').slice(0, 10) || '-'}`)
+        idRows.push([`第 ${no} 条`, item.capsule_id])
+      }
+    }
+
+    if (tab === 'all' || tab === 'received') {
+      parts.push('', `📥 我收到的（${receivedList.length}）`)
+      if (!receivedList.length) parts.push('  （没有符合条件的胶囊）')
+      for (const item of receivedList) {
+        no += 1
+        const readText = item.is_read ? `已读${item.read_at ? `（${item.read_at}）` : ''}` : '未读'
+        parts.push(`  ${no}. ${item.title || '(无标题)'} · ${capsuleTypeText(item.content_type)} · ${capsuleCountdown(item.unlock_at) || item.unlock_at || item.unlock_date || '-'} · ${readText} · 来自 ${nameOf(item.sender_uid)}`)
+        idRows.push([`第 ${no} 条`, item.capsule_id])
+      }
+    }
+
+    parts.push('', '👉 打开某条：调 qingshi_time_capsule_detail 并传对应的 capsule_id。')
+    parts.push('   未解锁的胶囊看不到正文和媒体，这是产品规则，不是权限问题。')
+
+    const block = internalBlock(idRows)
+    if (block) {
+      parts.push('')
+      parts.push(block)
+    }
+    return { content: [{ type: 'text', text: parts.join('\n') }] }
+  }
+)
+
+// ─── 40. qingshi_time_capsule_detail ──────────────────────────────
+server.tool(
+  'qingshi_time_capsule_detail',
+  '查看单个时光胶囊详情。自动判断发送/接收视角；未解锁时只返回标题、类型、解锁时间等元信息，正文和媒体为空。',
+  {
+    capsuleId: z.string().describe('胶囊 ID（从 qingshi_time_capsule_list 获取）'),
+    source: z.enum(['auto', 'send', 'receive']).optional().describe('视角：auto=自动判断（默认），send=我发送的，receive=我收到的'),
+    markRead: z.boolean().optional().describe('我收到的胶囊已解锁时，是否顺便标记已读（默认 false）'),
+  },
+  async ({ capsuleId, source = 'auto', markRead = false }) => {
+    const loginErr = await requireLogin()
+    if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
+    const id = String(capsuleId || '').trim()
+    if (!id) return { content: [{ type: 'text', text: '🔴 缺少 capsuleId' }] }
+
+    let usedSource = source === 'auto' ? 'send' : source
+    let result = await request.httpRequest('/time_capsule/detail', { capsule_id: id, source: usedSource })
+    if (source === 'auto' && result?.code !== 200) {
+      usedSource = 'receive'
+      result = await request.httpRequest('/time_capsule/detail', { capsule_id: id, source: usedSource })
+    }
+    const err = fmtError(result)
+    if (err) return { content: [{ type: 'text', text: err }] }
+
+    const data = fmtData(result) || {}
+    const profiles = await fetchProfiles([data.sender_uid, ...(data.receiver_uid_list || [])].filter(Boolean))
+    const nameOf = (uid) => (profiles.get(String(uid)) || {}).nickname || '某位用户'
+    const receiverNames = (data.receiver_uid_list || []).map(nameOf)
+    const receiverText = receiverNames.length > 5
+      ? `${receiverNames.slice(0, 5).join('、')} 等 ${receiverNames.length} 人`
+      : (receiverNames.join('、') || `${Number(data.receiver_count || 0)} 位接收人`)
+
+    const lines = [
+      '🕰 时光胶囊详情',
+      '',
+      `标题：${data.title || '(无标题)'}`,
+      `类型：${capsuleTypeText(data.content_type)}`,
+      `发送人：${nameOf(data.sender_uid)}`,
+      `接收人：${receiverText}`,
+      `创建时间：${data.create_time || '-'}`,
+      `解锁时间：${data.unlock_at || data.unlock_date || '-'}（${capsuleCountdown(data.unlock_at) || '未知'}）`,
+    ]
+
+    if (data.can_view_content) {
+      if (data.text_content) {
+        lines.push('', '正文：', data.text_content)
+      }
+      const mediaList = Array.isArray(data.media_list) ? data.media_list : []
+      if (mediaList.length) {
+        lines.push('', `媒体（${mediaList.length}）：`)
+        mediaList.forEach((media, index) => {
+          lines.push(`  ${index + 1}. ${media.media_type === 'video' ? '视频' : '图片'}：${media.url}`)
+        })
+      }
+    } else {
+      lines.push('', '🔒 尚未解锁：正文和媒体对所有人都不可见（发送人也不能提前回看）。')
+    }
+
+    if (usedSource === 'receive') {
+      lines.push('', `已读状态：${data.is_read ? '已读' : '未读'}${data.read_at ? `（${data.read_at}）` : ''}`)
+      if (markRead && data.can_view_content && !data.is_read) {
+        const readResult = await request.httpRequest('/time_capsule/mark_read', { capsule_id: id })
+        const readErr = fmtError(readResult)
+        lines.push(readErr ? `标记已读失败：${readErr}` : '✅ 已标记为已读。')
+      }
+    }
+
+    const block = internalBlock([
+      ['capsule_id', id],
+      ['发送人 uid', data.sender_uid],
+      ['接收人 uid', (data.receiver_uid_list || []).join(',')],
+      ['视角', usedSource],
+    ])
+    if (block) {
+      lines.push('')
+      lines.push(block)
+    }
+    return { content: [{ type: 'text', text: lines.join('\n') }] }
+  }
+)
+
+// ─── 41. qingshi_time_capsule_create ──────────────────────────────
+server.tool(
+  'qingshi_time_capsule_create',
+  '创建时光胶囊（写给未来或他人的信，到解锁日期前正文与媒体对所有人都不可见）。创建后不能修改，只能由发送人删除。必须让用户明确确认后再传 confirm=true。',
+  {
+    title: z.string().describe('标题（产品建议不超过 30 字）'),
+    textContent: z.string().optional().describe('正文（产品建议不超过 500 字；正文与媒体至少填一项）'),
+    unlockDate: z.string().describe('解锁日期 YYYY-MM-DD，不能早于今天，最远 2099-12-31；选今天会立即解锁'),
+    receiverUids: z.array(z.string()).optional().describe('接收人 uid 列表（只接受正式用户）。不传则默认写给未来的自己'),
+    mediaPaths: z.array(z.string()).max(9).optional().describe('可选：本机图片/视频路径，最多 9 个，会先上传再创建'),
+    confirm: z.boolean().describe('用户明确同意封存后传 true'),
+  },
+  async ({ title, textContent = '', unlockDate, receiverUids, mediaPaths = [], confirm }) => {
+    if (confirm !== true) {
+      return {
+        content: [{
+          type: 'text',
+          text: '🔴 创建时光胶囊不可修改、不可撤回（只能之后删除重建）。请先向用户确认标题、正文、接收人和解锁日期，用户明确同意后再传 confirm=true。',
+        }],
+      }
+    }
+
+    const loginErr = await requireLogin()
+    if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
+
+    const safeTitle = String(title || '').trim()
+    const safeText = String(textContent || '').trim()
+    const safeDate = String(unlockDate || '').trim()
+    if (!safeTitle) return { content: [{ type: 'text', text: '🔴 缺少标题' }] }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(safeDate)) {
+      return { content: [{ type: 'text', text: '🔴 解锁日期格式应为 YYYY-MM-DD' }] }
+    }
+    const today = todayDateText()
+    if (safeDate < today) return { content: [{ type: 'text', text: `🔴 解锁日期不能早于今天（${today}）` }] }
+    if (safeDate > '2099-12-31') return { content: [{ type: 'text', text: '🔴 解锁日期最远 2099-12-31' }] }
+    if (!safeText && !mediaPaths.length) {
+      return { content: [{ type: 'text', text: '🔴 正文和媒体至少填一项' }] }
+    }
+
+    const currentUid = await request.getCurrentUid()
+    const rawReceivers = Array.isArray(receiverUids) && receiverUids.length ? receiverUids : [currentUid]
+    const receivers = Array.from(new Set(rawReceivers.map((uid) => String(uid || '').trim()).filter(Boolean)))
+    const badReceivers = receivers.filter((uid) => !/^1\d+$/.test(uid))
+    if (badReceivers.length) {
+      return { content: [{ type: 'text', text: `🔴 接收人必须是正式用户 uid：${badReceivers.join('、')}` }] }
+    }
+    if (!receivers.length) return { content: [{ type: 'text', text: '🔴 至少需要一位接收人' }] }
+
+    // 先上传媒体；任一失败就清理已上传文件并中止，避免产生孤儿文件占配额
+    const mediaList = []
+    const failures = []
+    if (mediaPaths.length) {
+      const upload = createUploader({ logger })
+      for (const filePath of mediaPaths) {
+        try {
+          const uploaded = await upload(request.httpRequest, filePath, {
+            uid: currentUid,
+            bizType: 'time_capsule',
+            targetType: '',
+          })
+          if (!uploaded.upload_file_id || !uploaded.url) throw new Error('上传结果缺少 upload_file_id / url')
+          const contentType = String(uploaded.content_type || '').toLowerCase()
+          mediaList.push({
+            upload_file_id: uploaded.upload_file_id,
+            url: uploaded.url,
+            media_type: contentType.startsWith('video/') ? 'video' : 'image',
+            content_type: contentType,
+            file_size: Number(uploaded.file_size || 0),
+          })
+        } catch (error) {
+          failures.push(`${filePath}：${error.message || '上传失败'}`)
+        }
+      }
+      if (failures.length) {
+        for (const item of mediaList) {
+          await request.httpRequest('/delete_oss_file', {
+            upload_file_id: item.upload_file_id,
+            url: item.url,
+          }).catch(() => {})
+        }
+        return { content: [{ type: 'text', text: `🔴 媒体上传失败，已中止创建：\n${failures.join('\n')}` }] }
+      }
+    }
+
+    const result = await request.httpRequest('/time_capsule/create', {
+      title: safeTitle,
+      text_content: safeText,
+      receiver_uid_list: receivers,
+      unlock_date: safeDate,
+      media_list: mediaList,
+    })
+    const err = fmtError(result)
+    if (err) return { content: [{ type: 'text', text: `🔴 创建失败：${err}` }] }
+
+    const data = fmtData(result) || {}
+    const capsuleId = String(data.capsule_id || data.capsule_data?.capsule_id || '').trim()
+    const profiles = await fetchProfiles(receivers)
+    const receiverNames = receivers.map((uid) => (profiles.get(String(uid)) || {}).nickname || uid)
+    const lines = [
+      '✅ 时光胶囊已封存',
+      '',
+      `标题：${safeTitle}`,
+      `类型：${capsuleTypeText(data.capsule_data?.content_type)}`,
+      `接收人：${receiverNames.join('、')}`,
+      `解锁时间：${safeDate} 00:00:00（${capsuleCountdown(`${safeDate} 00:00:00`) || '未知'}）`,
+      `媒体：${mediaList.length} 个`,
+    ]
+    if (safeDate === today) lines.push('', '⚠️ 解锁日期选的是今天，按零点判定，胶囊现在已经可读。')
+    lines.push('', '⚠️ 创建后不能修改，只能由你删除重建；接收人不会收到站内提醒，需要自己到「我收到的」查看。')
+
+    const block = internalBlock([
+      ['capsule_id', capsuleId],
+      ['发送人 uid', currentUid],
+      ['接收人 uid', receivers.join(',')],
+    ])
+    if (block) {
+      lines.push('')
+      lines.push(block)
+    }
+    return { content: [{ type: 'text', text: lines.join('\n') }] }
+  }
+)
+
+// ─── 42. qingshi_time_capsule_mark_read ───────────────────────────
+server.tool(
+  'qingshi_time_capsule_mark_read',
+  '把「我收到的」某条已解锁时光胶囊标记为已读。未解锁时会被后端拒绝。',
+  {
+    capsuleId: z.string().describe('胶囊 ID'),
+  },
+  async ({ capsuleId }) => {
+    const loginErr = await requireLogin()
+    if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
+    const id = String(capsuleId || '').trim()
+    if (!id) return { content: [{ type: 'text', text: '🔴 缺少 capsuleId' }] }
+
+    const result = await request.httpRequest('/time_capsule/mark_read', { capsule_id: id })
+    const err = fmtError(result)
+    if (err) return { content: [{ type: 'text', text: err }] }
+    const data = fmtData(result) || {}
+    return {
+      content: [{
+        type: 'text',
+        text: `✅ 已标记为已读${data.read_at ? `（${data.read_at}）` : ''}。`,
+      }],
+    }
+  }
+)
+
+// ─── 43. qingshi_time_capsule_delete ──────────────────────────────
+server.tool(
+  'qingshi_time_capsule_delete',
+  '删除我发送的时光胶囊（仅发送人可操作）。硬删除，接收关系和已上传媒体会一并清理，不可恢复。必须让用户明确确认后再传 confirm=true。',
+  {
+    capsuleId: z.string().describe('胶囊 ID'),
+    confirm: z.boolean().describe('用户明确同意删除后传 true'),
+  },
+  async ({ capsuleId, confirm }) => {
+    const id = String(capsuleId || '').trim()
+    if (!id) return { content: [{ type: 'text', text: '🔴 缺少 capsuleId' }] }
+    if (confirm !== true) {
+      return {
+        content: [{
+          type: 'text',
+          text: '🔴 删除后无法恢复，接收人列表里也会同步消失。请先向用户确认，用户同意后再传 confirm=true。',
+        }],
+      }
+    }
+
+    const loginErr = await requireLogin()
+    if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
+
+    const result = await request.httpRequest('/time_capsule/delete', { capsule_id: id })
+    const err = fmtError(result)
+    if (err) return { content: [{ type: 'text', text: err }] }
+    const data = fmtData(result) || {}
+    const released = Math.max(0, Number(data.released_bytes || 0))
+    return {
+      content: [{
+        type: 'text',
+        text: [
+          '✅ 时光胶囊已删除',
+          `  清理媒体：${Number(data.deleted_media_count || 0)} 个`,
+          released ? `  释放空间：${(released / 1024 / 1024).toFixed(1)} MB` : '',
+        ].filter(Boolean).join('\n'),
+      }],
+    }
+  }
+)
+
+// ══════════════════════════════════════════════════════════════════
+// Phase 7：消息与审批（4）
+// 后端：modules/message/router.py + action_router.py
+//   /message/get_message_list | get_message_detail | get_unread_message_count | read_message
+//   /message/message_action { message_id, action: approved|refuse, comment }
+// 关键规则：
+//   · 只有 7 种审批类消息能操作，系统通知永远没有审批按钮
+//   · 当前用户必须是某个「待处理」审批组的成员；组内任一人处理即关闭该组
+//   · 多组是「与」：全部通过才执行业务；任一拒绝立即终止
+//   · 审批会真实改变族谱/组织/生涯关系，没有撤回，必须逐条确认
+// ══════════════════════════════════════════════════════════════════
+
+const MESSAGE_TYPE_TITLES = {
+  event_participant_invite: '事件参与邀请',
+  add_family_member: '添加家庭成员',
+  del_family_member: '删除家庭成员',
+  add_org_member_invite: '加入组织邀请',
+  add_org_member_apply: '加入组织申请',
+  add_org_member: '添加组织关系',
+  del_org_member: '删除组织关系',
+  system_content_audit_reject: '内容审核通知',
+  system_storage_quota_recharge_success: '存储配额充值成功',
+  system_storage_sync: '存储空间校验',
+  homepage_recharge_success: '主页空间充值成功',
+  homepage_audit_pass: '主页审核通过',
+  homepage_audit_reject: '主页审核不通过',
+  homepage_audit_failed: '主页审核异常',
+  homepage_release_pass: '主页新版本已上线',
+  homepage_release_reject: '主页新版本未通过',
+  homepage_release_failed: '主页新版本处理失败',
+  system_invite_quota_reward: '邀请配额到账',
+  qrcode_family_member_added_notify: '扫码添加家庭成员',
+}
+
+const MESSAGE_APPROVAL_TYPES = new Set([
+  'event_participant_invite',
+  'add_family_member',
+  'del_family_member',
+  'add_org_member_invite',
+  'add_org_member_apply',
+  'add_org_member',
+  'del_org_member',
+])
+
+function messageTypeTitle(type) {
+  return MESSAGE_TYPE_TITLES[String(type || '').trim()] || '消息通知'
+}
+
+function isSystemMessageType(type) {
+  const value = String(type || '').trim()
+  return value.startsWith('system_') || value.startsWith('homepage_') || value.startsWith('qrcode_')
+}
+
+function isMessageExecuted(value) {
+  return value === true || value === 1 || String(value).toLowerCase() === 'true'
+}
+
+function messageStatusLabel(messageData) {
+  if (isSystemMessageType(messageData.message_type)) return '系统通知'
+  const status = String(messageData.message_status || 'approval')
+  const map = {
+    approval: '审批中',
+    approved: '已审批',
+    refuse: '已拒绝',
+    rejected: '已拒绝',
+    error: '异常',
+    success: '已完成',
+    done: '已完成',
+  }
+  return map[status] || '审批中'
+}
+
+function pendingApprovalGroup(messageData, uid) {
+  const groups = Array.isArray(messageData.approval_groups) ? messageData.approval_groups : []
+  return groups.find((group) => {
+    const approvers = (group.approver_uids || []).map((item) => String(item || '').trim())
+    if (!approvers.includes(String(uid))) return false
+    if (!['pending', 'approval'].includes(String(group.approver_status || 'pending'))) return false
+    const decisions = Array.isArray(group.approver_decisions) ? group.approver_decisions : []
+    return !decisions.some((item) => String(item.uid || '') === String(uid))
+  })
+}
+
+function canApproveMessage(messageData, uid) {
+  if (!MESSAGE_APPROVAL_TYPES.has(String(messageData.message_type || ''))) return false
+  if (isMessageExecuted(messageData.executed_status)) return false
+  return !!pendingApprovalGroup(messageData, uid)
+}
+
+// ─── 44. qingshi_message_list ─────────────────────────────────────
+server.tool(
+  'qingshi_message_list',
+  '查询消息列表：全部 / 接收 / 发送 / 系统通知，可按未读筛选。审批类消息会标出「待我审批」，方便判断哪些需要处理。',
+  {
+    tab: z.enum(['all', 'received', 'sent', 'system']).optional().describe('all=全部（默认），received=接收，sent=发送，system=系统通知'),
+    unreadOnly: z.boolean().optional().describe('只看未读（默认 false）'),
+    page: z.number().int().min(1).optional().describe('页码，默认 1'),
+    pageSize: z.number().int().min(1).max(50).optional().describe('每页条数，默认 20，最多 50'),
+  },
+  async ({ tab = 'all', unreadOnly = false, page = 1, pageSize = 20 }) => {
+    const loginErr = await requireLogin()
+    if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
+    const currentUid = await request.getCurrentUid()
+
+    const result = await request.httpRequest('/message/get_message_list', {
+      tab,
+      page,
+      page_size: pageSize,
+    })
+    const err = fmtError(result)
+    if (err) return { content: [{ type: 'text', text: `🔴 查询消息失败：${err}` }] }
+
+    const data = fmtData(result) || {}
+    let list = Array.isArray(data.list) ? data.list : []
+    if (unreadOnly) {
+      list = list.filter((item) => {
+        const recv = (item.recv_uids || []).map(String)
+        const read = (item.read_uids || []).map(String)
+        return recv.includes(String(currentUid)) && !read.includes(String(currentUid))
+      })
+    }
+
+    const senderUids = list.map((item) => item.sender_uid).filter((uid) => uid && uid !== 'system')
+    const profiles = await fetchProfiles(senderUids)
+    const senderName = (uid) => (String(uid) === 'system'
+      ? '管理员'
+      : ((profiles.get(String(uid)) || {}).nickname || '某位用户'))
+
+    const tabText = tab === 'received' ? '接收' : tab === 'sent' ? '发送' : tab === 'system' ? '系统' : ''
+    const parts = [
+      '📨 消息' + (tabText ? '（' + tabText + '）' : '') + (unreadOnly ? ' · 只看未读' : '') + (data.has_more ? ' · 还有更多' : ''),
+      '',
+    ]
+    if (!list.length) parts.push('  （没有符合条件的消息）')
+
+    const idRows = []
+    list.forEach((item, index) => {
+      const recv = (item.recv_uids || []).map(String)
+      const read = (item.read_uids || []).map(String)
+      const unread = recv.includes(String(currentUid)) && !read.includes(String(currentUid))
+      const status = messageStatusLabel(item)
+      const task = canApproveMessage(item, currentUid) ? ' · ⏳待我审批' : ''
+      const time = String(item.carete_at || '').slice(0, 16)
+      parts.push(`  ${index + 1}. ${unread ? '[未读] ' : ''}${messageTypeTitle(item.message_type)} · ${status} · ${senderName(item.sender_uid)}${time ? ` · ${time}` : ''}${task}`)
+      idRows.push([`第 ${index + 1} 条`, item.message_id])
+    })
+
+    parts.push('', '👉 查看详情：调 qingshi_message_detail；需要审批时，确认内容后用 qingshi_message_approve。')
+    const block = internalBlock(idRows)
+    if (block) {
+      parts.push('')
+      parts.push(block)
+    }
+    return { content: [{ type: 'text', text: parts.join('\n') }] }
+  }
+)
+
+// ─── 45. qingshi_message_unread_count ─────────────────────────────
+server.tool(
+  'qingshi_message_unread_count',
+  '查询当前用户未读消息总数（对应小程序 AI 页签角标），并列出最近几条未读消息。',
+  {},
+  async () => {
+    const loginErr = await requireLogin()
+    if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
+
+    const result = await request.httpRequest('/message/get_unread_message_count', {})
+    const err = fmtError(result)
+    if (err) return { content: [{ type: 'text', text: `🔴 查询未读数失败：${err}` }] }
+    const data = fmtData(result) || {}
+    const count = Number(data.unread_count || 0)
+    const list = Array.isArray(data.unread_message_list) ? data.unread_message_list.slice(0, 5) : []
+
+    const parts = [`📬 未读消息：${count} 条`]
+    if (count === 0) {
+      parts.push('  （全部已读）')
+    } else if (list.length) {
+      parts.push('', '最近的未读：')
+      list.forEach((item, index) => {
+        parts.push(`  ${index + 1}. ${messageTypeTitle(item.message_type)} · ${String(item.carete_at || '').slice(0, 16)}`)
+      })
+      if (count > list.length) parts.push(`  …另有 ${count - list.length} 条`)
+      parts.push('', '👉 调 qingshi_message_list（unreadOnly=true）查看完整列表。')
+    }
+    return { content: [{ type: 'text', text: parts.join('\n') }] }
+  }
+)
+
+// ─── 46. qingshi_message_detail ───────────────────────────────────
+server.tool(
+  'qingshi_message_detail',
+  '查看单条消息详情：类型、发送人、业务内容（人话翻译）、审批组状态，以及当前用户是否可以审批。默认会同时标记已读（与小程序行为一致）。',
+  {
+    messageId: z.string().describe('消息 ID（从 qingshi_message_list 获取）'),
+    markRead: z.boolean().optional().describe('是否同时标记已读，默认 true'),
+  },
+  async ({ messageId, markRead = true }) => {
+    const loginErr = await requireLogin()
+    if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
+    const currentUid = await request.getCurrentUid()
+    const id = String(messageId || '').trim()
+    if (!id) return { content: [{ type: 'text', text: '🔴 缺少 messageId' }] }
+
+    const result = await request.httpRequest('/message/get_message_detail', { message_id: id })
+    const err = fmtError(result)
+    if (err) return { content: [{ type: 'text', text: err }] }
+    const data = (fmtData(result) || {}).message_data || {}
+    if (!data.message_id) return { content: [{ type: 'text', text: '🔴 消息不存在' }] }
+
+    const payload = data.payload && typeof data.payload === 'object' ? data.payload : {}
+    const relatedUids = new Set([
+      data.sender_uid,
+      payload.from_uid,
+      payload.target_uid,
+      payload.add_user_uid,
+      payload.delete_uid,
+      payload.anchor_uid,
+      payload.operator_uid,
+    ].filter(Boolean).map(String))
+    ;(data.approval_groups || []).forEach((group) => {
+      ;(group.approver_uids || []).forEach((uid) => relatedUids.add(String(uid)))
+    })
+    const profiles = await fetchProfiles([...relatedUids].filter((uid) => uid !== 'system'))
+    const nameOf = (uid) => {
+      if (!uid) return '未记录'
+      if (String(uid) === 'system') return '管理员'
+      return (profiles.get(String(uid)) || {}).nickname || String(uid)
+    }
+
+    const lines = [
+      `📨 ${messageTypeTitle(data.message_type)}`,
+      '',
+      `发送人：${nameOf(data.sender_uid)}`,
+      `时间：${String(data.carete_at || '').slice(0, 19) || '-'}`,
+      `状态：${messageStatusLabel(data)}${isMessageExecuted(data.executed_status) ? '（已执行）' : ''}`,
+    ]
+
+    const type = String(data.message_type || '')
+    if (type === 'event_participant_invite') {
+      lines.push('', '业务内容：')
+      lines.push(`  事件：${data.event_data?.title || payload.event_id || '-'}`)
+      if (data.event_data?.start_date) lines.push(`  日期：${data.event_data.start_date}${data.event_data.end_date ? ` ~ ${data.event_data.end_date}` : ''}`)
+      lines.push(`  被邀请人：${nameOf(payload.target_uid)}`)
+      lines.push(`  发起人：${nameOf(payload.from_uid)}`)
+    } else if (type === 'add_family_member' || type === 'del_family_member') {
+      const targetUid = payload.add_user_uid || payload.delete_uid || payload.target_uid
+      const targetName = payload.tmp_user_data?.nickname || payload.tmp_user_data?.username || nameOf(targetUid)
+      lines.push('', '业务内容：')
+      lines.push(`  家庭：${payload.family_id || '-'}`)
+      lines.push(`  对象：${targetName}`)
+      if (payload.relationship) lines.push(`  关系：${payload.relationship}`)
+      if (payload.will_create_new_child_family) lines.push('  ⚠️ 同意后会新建一个子家庭')
+    } else if (type === 'add_org_member_invite' || type === 'add_org_member_apply') {
+      lines.push('', '业务内容：')
+      lines.push(`  组织：${payload.org_name || payload.org_id || '-'}`)
+      lines.push(`  对象：${nameOf(payload.target_uid)}`)
+      if (payload.target_role_title) lines.push(`  角色：${payload.target_role_title}`)
+      lines.push(`  来源：${payload.join_source === 'invite' ? '组织邀请' : '成员申请'}`)
+    } else if (type === 'add_org_member' || type === 'del_org_member') {
+      lines.push('', '业务内容：')
+      lines.push(`  组织：${payload.org_name || payload.org_id || '-'}`)
+      lines.push(`  锚点成员：${nameOf(payload.anchor_uid)}`)
+      if (payload.direction) lines.push(`  方向：${payload.direction}`)
+      lines.push(`  对象：${payload.tmp_user_data?.nickname || nameOf(payload.add_user_uid || payload.delete_uid)}`)
+    } else {
+      const systemBits = []
+      if (payload.biz_type) systemBits.push(`审核场景：${payload.biz_type}`)
+      if (payload.package_name) systemBits.push(`套餐：${payload.package_name}`)
+      if (payload.quota_display) systemBits.push(`配额：${payload.quota_display}`)
+      if (payload.version) systemBits.push(`版本：v${payload.version}`)
+      if (payload.new_user_uid) systemBits.push(`新成员：${nameOf(payload.new_user_uid)}`)
+      if (systemBits.length) {
+        lines.push('', '内容：')
+        systemBits.forEach((text) => lines.push(`  ${text}`))
+      }
+    }
+
+    const groups = Array.isArray(data.approval_groups) ? data.approval_groups : []
+    if (groups.length) {
+      lines.push('', '审批进度：')
+      groups.forEach((group, index) => {
+        const statusMap = { pending: '待处理', approved: '已通过', refuse: '已拒绝', rejected: '已拒绝', approval: '审批中' }
+        const approvers = (group.approver_uids || []).map(nameOf).join('、') || '（无审批人）'
+        const decisions = (group.approver_decisions || []).map((item) => {
+          const actionText = String(item.action) === 'approved' ? '同意' : '拒绝'
+          return `${nameOf(item.uid)} ${actionText}${item.comment ? `（${item.comment}）` : ''}`
+        })
+        lines.push(`  组${index + 1}「${group.group_name || '审批'}」：${statusMap[String(group.approver_status || 'pending')] || '待处理'} · 审批人：${approvers}`)
+        if (decisions.length) lines.push(`    已处理：${decisions.join('；')}`)
+      })
+    }
+
+    if (isSystemMessageType(type)) {
+      lines.push('', 'ℹ️ 系统通知，没有审批动作。')
+    } else if (canApproveMessage(data, currentUid)) {
+      lines.push('', '✅ 你是当前待处理的审批人。确认内容后，可以调 qingshi_message_approve 同意或拒绝。')
+    } else if (isMessageExecuted(data.executed_status)) {
+      lines.push('', 'ℹ️ 该消息已处理完成，不能再审批。')
+    } else {
+      lines.push('', 'ℹ️ 你当前不是待处理的审批人，只能查看。')
+    }
+
+    if (markRead) {
+      const recv = (data.recv_uids || []).map(String)
+      const read = (data.read_uids || []).map(String)
+      if (recv.includes(String(currentUid)) && !read.includes(String(currentUid))) {
+        await request.httpRequest('/message/read_message', { message_id: id }).catch(() => {})
+      }
+    }
+
+    const block = internalBlock([
+      ['message_id', id],
+      ['message_type', type],
+      ['biz_key', data.biz_key],
+      ['发送人 uid', data.sender_uid],
+    ])
+    if (block) {
+      lines.push('')
+      lines.push(block)
+    }
+    return { content: [{ type: 'text', text: lines.join('\n') }] }
+  }
+)
+
+// ─── 47. qingshi_message_approve ──────────────────────────────────
+server.tool(
+  'qingshi_message_approve',
+  '同意或拒绝一条审批消息。会真实改变族谱/组织/生涯关系，且不可撤回。必须先把内容讲清楚、用户明确同意后再传 confirm=true；系统通知不能审批。',
+  {
+    messageId: z.string().describe('消息 ID'),
+    action: z.enum(['approved', 'refuse']).describe('approved=同意，refuse=拒绝'),
+    comment: z.string().max(100).optional().describe('审批备注，最多 100 字'),
+    confirm: z.boolean().describe('用户明确同意后传 true'),
+  },
+  async ({ messageId, action, comment = '', confirm }) => {
+    if (confirm !== true) {
+      return {
+        content: [{
+          type: 'text',
+          text: '🔴 审批会真实改变族谱/组织/生涯关系，且不能撤回。请先把「谁发起的、涉及谁、同意/拒绝后会怎样」讲清楚，用户明确同意后再传 confirm=true。',
+        }],
+      }
+    }
+    const loginErr = await requireLogin()
+    if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
+    const currentUid = await request.getCurrentUid()
+    const id = String(messageId || '').trim()
+    if (!id) return { content: [{ type: 'text', text: '🔴 缺少 messageId' }] }
+    const safeComment = String(comment || '').trim()
+    if (safeComment.length > 100) return { content: [{ type: 'text', text: '🔴 审批备注最多 100 字' }] }
+
+    const detailResult = await request.httpRequest('/message/get_message_detail', { message_id: id })
+    const detailErr = fmtError(detailResult)
+    if (detailErr) return { content: [{ type: 'text', text: detailErr }] }
+    const data = (fmtData(detailResult) || {}).message_data || {}
+    if (!data.message_id) return { content: [{ type: 'text', text: '🔴 消息不存在' }] }
+    if (isSystemMessageType(data.message_type) || !MESSAGE_APPROVAL_TYPES.has(String(data.message_type || ''))) {
+      return { content: [{ type: 'text', text: '🔴 这条消息是系统通知，没有审批动作。' }] }
+    }
+    if (isMessageExecuted(data.executed_status)) {
+      return { content: [{ type: 'text', text: '🔴 该消息已处理完成，不能再审批。' }] }
+    }
+    if (!canApproveMessage(data, currentUid)) {
+      return { content: [{ type: 'text', text: '🔴 你当前不是这条消息待处理的审批人，不能审批。' }] }
+    }
+
+    const result = await request.httpRequest('/message/message_action', {
+      message_id: id,
+      action,
+      comment: safeComment,
+    })
+    const err = fmtError(result)
+    if (err) return { content: [{ type: 'text', text: `🔴 审批失败：${err}` }] }
+    const resultData = fmtData(result) || {}
+    const messageData = resultData.message_data || {}
+    const executed = isMessageExecuted(resultData.executed_status)
+    const executeSuccess = resultData.execute_success
+
+    const lines = []
+    if (action === 'refuse') {
+      lines.push('✅ 已拒绝该申请，业务不会执行。')
+    } else if (!executed) {
+      lines.push('✅ 你已同意。还有其他审批组未处理，业务要等全部通过后才会执行。')
+    } else if (executeSuccess === false) {
+      lines.push('⚠️ 审批已记录，但业务执行失败：')
+      lines.push(`  ${String(resultData.execute_message || '未知原因').trim()}`)
+    } else {
+      lines.push('✅ 已同意，业务已执行完成。')
+    }
+    lines.push(`当前状态：${messageStatusLabel(messageData)}`)
+
+    const pendingGroups = (messageData.approval_groups || []).filter((group) => {
+      return ['pending', 'approval'].includes(String(group.approver_status || 'pending'))
+    })
+    if (pendingGroups.length) {
+      lines.push(`仍待处理：${pendingGroups.map((group) => group.group_name || '审批组').join('、')}`)
+    }
+
+    const block = internalBlock([
+      ['message_id', id],
+      ['message_type', data.message_type],
+      ['执行状态', executed ? '已执行' : '未执行'],
+    ])
+    if (block) {
+      lines.push('')
+      lines.push(block)
+    }
+    return { content: [{ type: 'text', text: lines.join('\n') }] }
+  }
+)
+
+// ══════════════════════════════════════════════════════════════════
+// Phase 8：好友与找人（2）
+// 后端：modules/follow/*、modules/profile（/get_userinfo）、career/share_router（/get_user_default_share）
+//   /follow/list | /follow/add | /get_userinfo | /get_user_default_share
+// 关键规则：
+//   · 「好友」= 单向关注（产品文案叫收藏），不通知对方；只用于选人便捷
+//   · 好友是否可看生涯，取决于对方是否设置了「默认分享」；未设置则只能看基础资料
+//   · 默认分享只影响无族谱/组织入口时的生涯访问，不改变原有权限
+//   · 找人时应同时查 qingshi_manageable_list（家人/虚拟用户）和 qingshi_friend_list（好友）
+// ══════════════════════════════════════════════════════════════════
+
+// ─── 48. qingshi_friend_list ──────────────────────────────────────
+server.tool(
+  'qingshi_friend_list',
+  '列出我的好友（关注/收藏）列表，支持按分组和关键词（昵称/备注/UID）筛选。当用户在聊天中提到某个好友的名字或备注、但没给 uid 时，先用本工具把称呼解析成 uid，再判断是否需要拉取资料或生涯；只是闲聊提到人，不要拉数据。找人时请与 qingshi_manageable_list 一起用。',
+  {
+    keyword: z.string().optional().describe('按昵称、备注或 UID 过滤'),
+    groupId: z.string().optional().describe('按好友分组 ID 过滤；不传=全部'),
+    checkCareer: z.boolean().optional().describe('是否逐个检查好友是否开放默认生涯（好友多时较慢，默认 false）'),
+  },
+  async ({ keyword, groupId, checkCareer = false }) => {
+    const loginErr = await requireLogin()
+    if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
+
+    const body = {}
+    if (groupId && groupId !== 'all') body.group_id = groupId
+    const result = await request.httpRequest('/follow/list', body)
+    const err = fmtError(result)
+    if (err) return { content: [{ type: 'text', text: `🔴 查询好友失败：${err}` }] }
+
+    const data = fmtData(result) || {}
+    const groups = Array.isArray(data.groups) ? data.groups : []
+    const groupNameOf = (id) => {
+      const matched = groups.find((group) => String(group.group_id) === String(id))
+      return matched ? (matched.name || '默认分组') : '默认分组'
+    }
+    let items = Array.isArray(data.items) ? data.items : []
+    const uids = items.map((item) => String(item.target_uid || '')).filter(Boolean)
+    const profiles = await fetchProfiles(uids)
+    const nameOf = (uid) => (profiles.get(String(uid)) || {}).nickname || `用户${String(uid).slice(-6)}`
+
+    if (keyword) {
+      const kw = keyword.trim().toLowerCase()
+      items = items.filter((item) => {
+        const uid = String(item.target_uid || '')
+        return nameOf(uid).toLowerCase().includes(kw)
+          || String(item.remark || '').toLowerCase().includes(kw)
+          || uid.includes(kw)
+      })
+    }
+
+    // 可选：批量检查默认生涯（最多 30 个，避免请求过多）
+    let careerMap = new Map()
+    if (checkCareer && items.length) {
+      const targets = items.slice(0, 30)
+      const results = await Promise.all(targets.map(async (item) => {
+        const share = await request.httpRequest('/get_user_default_share', { target_uid: item.target_uid }).catch(() => null)
+        return [String(item.target_uid), {
+          hasDefault: Boolean(share?.code === 200 && share?.data?.has_default),
+          title: share?.data?.title || '',
+        }]
+      }))
+      careerMap = new Map(results)
+    }
+
+    const parts = [
+      `👥 我的好友（${items.length} 人${groupId ? ` · 分组：${groupNameOf(groupId)}` : ''}${keyword ? ` · 关键词"${keyword}"` : ''}）`,
+    ]
+    if (groups.length) {
+      parts.push(`分组：${groups.map((group) => `${group.name || '默认分组'}(${group.group_id === 'default' ? '默认' : group.group_id})`).join('、')}`)
+    }
+    parts.push('')
+    if (!items.length) {
+      parts.push('  （还没有好友，或没有符合筛选条件的人）')
+    } else {
+      items.forEach((item, index) => {
+        const uid = String(item.target_uid || '')
+        const remark = String(item.remark || '').trim()
+        const bits = [nameOf(uid)]
+        if (remark) bits.push(`备注「${remark}」`)
+        bits.push(`分组：${groupNameOf(item.group_id)}`)
+        if (careerMap.has(uid)) {
+          const careerInfo = careerMap.get(uid) || {}
+          bits.push(careerInfo.hasDefault
+            ? `可看默认生涯${careerInfo.title ? `（${careerInfo.title}）` : ''}`
+            : '未开放默认生涯')
+        }
+        parts.push(`  ${index + 1}. ${bits.join(' · ')}`)
+      })
+    }
+    if (checkCareer && items.length > 30) parts.push('', `⚠️ 好友超过 30 人，只检查了前 30 位是否开放默认生涯。`)
+    parts.push('', '👉 看好友生涯：qingshi_career_list（targetUid 传对方 uid）。对方未开放默认生涯时会看不到事件，这是权限规则。')
+
+    const block = internalBlock(items.map((item, index) => {
+      const uid = String(item.target_uid || '')
+      return [`第 ${index + 1} 位${String(item.remark || '').trim() ? `（${item.remark}）` : ''}`, uid]
+    }))
+    if (block) {
+      parts.push('')
+      parts.push(block)
+    }
+    return { content: [{ type: 'text', text: parts.join('\n') }] }
+  }
+)
+
+// ─── 49. qingshi_search_user ──────────────────────────────────────
+server.tool(
+  'qingshi_search_user',
+  '按 18 位 UID 或 11 位手机号精确找人。仅在好友/家人列表都解析不到、或用户直接给出手机号/UID 时使用；返回是否好友、能否管理、是否开放默认生涯。',
+  {
+    keyword: z.string().describe('18 位 UID 或 11 位手机号'),
+  },
+  async ({ keyword }) => {
+    const loginErr = await requireLogin()
+    if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
+    const currentUid = await request.getCurrentUid()
+    const value = String(keyword || '').trim()
+    if (!/^1\d{10}$/.test(value) && !/^1\d{17}$/.test(value)) {
+      return { content: [{ type: 'text', text: '🔴 请输入 11 位手机号或 18 位 UID' }] }
+    }
+
+    const selectType = value.length === 11 ? 'phone' : 'uid'
+    const result = await request.httpRequest('/get_userinfo', {
+      select_type: selectType,
+      select_value: value,
+    })
+    if (!result || result.code !== 200) {
+      return { content: [{ type: 'text', text: `🔴 没有找到这个用户${result?.message ? `：${result.message}` : ''}` }] }
+    }
+    const info = result.userinfo || (fmtData(result) || {}).userinfo || fmtData(result) || {}
+    const uid = String(info.uid || value).trim()
+    if (!uid) return { content: [{ type: 'text', text: '🔴 没有找到这个用户' }] }
+    if (uid === String(currentUid)) {
+      return { content: [{ type: 'text', text: '这是你自己。查看自己的生涯直接用 qingshi_career_list 即可。' }] }
+    }
+
+    const [followRes, shareRes] = await Promise.all([
+      request.httpRequest('/follow/list', {}).catch(() => null),
+      request.httpRequest('/get_user_default_share', { target_uid: uid }).catch(() => null),
+    ])
+    const followData = fmtData(followRes) || {}
+    const followItem = (Array.isArray(followData.items) ? followData.items : [])
+      .find((item) => String(item.target_uid || '') === uid)
+    const groups = Array.isArray(followData.groups) ? followData.groups : []
+    const groupName = followItem
+      ? (groups.find((group) => String(group.group_id) === String(followItem.group_id))?.name || '默认分组')
+      : ''
+    const hasDefault = Boolean(shareRes?.code === 200 && shareRes?.data?.has_default)
+    const shareTitle = shareRes?.data?.title || ''
+    const canManage = Boolean(info.manage)
+
+    const nickname = String(info.nickname || info.username || `用户${uid.slice(-6)}`).trim()
+    const lines = [
+      `🔎 ${nickname}`,
+      '',
+      `好友：${followItem ? `是（${groupName}${followItem.remark ? ` · 备注「${followItem.remark}」` : ''}）` : '否'}`,
+      `可管理：${canManage ? '是（本人/代管范围内）' : '否'}`,
+      `默认生涯：${hasDefault ? `已开放${shareTitle ? `（${shareTitle}）` : ''}` : '未开放'}`,
+    ]
+    if (info.gender === 1 || info.gender === 2) lines.push(`性别：${info.gender === 1 ? '男' : '女'}`)
+    if (info.birthday) lines.push(`生日：${info.birthday}`)
+
+    lines.push('', '下一步：')
+    if (canManage) lines.push('  · 可直接 qingshi_career_list（targetUid）查看完整生涯，也可用 qingshi_profile 查看资料。')
+    else if (hasDefault) lines.push('  · 可 qingshi_career_list（targetUid）查看对方默认分享内的生涯事件。')
+    else lines.push('  · 对方未开放默认生涯，只能看基础资料；需要本人或族谱/组织入口才能看更多。')
+    if (!followItem) lines.push('  · 如果经常要找 TA，可以在小程序「发现 → 用户管理 → 好友管理」里收藏为好友。')
+
+    const block = internalBlock([
+      ['uid', uid],
+      ['是否好友', followItem ? '是' : '否'],
+      ['可管理', canManage ? '是' : '否'],
+      ['默认分享', hasDefault ? `是${shareTitle ? `（${shareTitle}）` : ''}` : '否'],
+    ])
+    if (block) {
+      lines.push('')
+      lines.push(block)
+    }
+    return { content: [{ type: 'text', text: lines.join('\n') }] }
+  }
+)
+
+// ══════════════════════════════════════════════════════════════════
+// Phase 9：共同经历邀请（1）
+// 后端：modules/career/router.py → POST /add_event_share
+//   Body: { event_id, target_uids: [uid...] }
+// 规则（来自 docs/career/邀请共同经历人.md）：
+//   · 只能邀请自己 / 可管理事件；事件归属者本人、已在 share_uids / invite_uids 的人会被过滤
+//   · 被邀请人必须有生日且生卒年覆盖事件时间区间
+//   · 审批人不是被邀请人本人，而是 get_user_manager_uids(目标)（本人或监护人）
+//   · 同意后：invite_uids 移除、share_uids 追加、事件进入对方生涯时间轴
+//   · 没有撤回接口；拒绝后 invite_uids 保留，可重新邀请
+//   · 体验用户不能发起邀请（后端拦截）
+// ══════════════════════════════════════════════════════════════════
+
+// ─── 50. qingshi_event_invite ─────────────────────────────────────
+server.tool(
+  'qingshi_event_invite',
+  '邀请共同经历人：把某条生涯事件分享给好友/家人，对方（或其管理者）审批同意后，这条事件会出现在对方的生涯时间轴里。必须让用户明确确认后再传 confirm=true。',
+  {
+    eventId: z.string().describe('事件 ID（qingshi_event_add 或 qingshi_career_list 返回）'),
+    targetUids: z.array(z.string()).min(1).max(20).describe('被邀请人 uid 列表（正式用户）；用户只给名字/备注时，先用 qingshi_friend_list 或 qingshi_kinship 解析成 uid'),
+    confirm: z.boolean().describe('用户明确同意发出邀请后传 true'),
+  },
+  async ({ eventId, targetUids, confirm }) => {
+    if (confirm !== true) {
+      return {
+        content: [{
+          type: 'text',
+          text: '🔴 邀请发出后不能撤回，且会向对方（或其管理者）发送审批消息。请先确认事件、被邀请人和影响，用户明确同意后再传 confirm=true。',
+        }],
+      }
+    }
+    const loginErr = await requireLogin()
+    if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
+
+    const id = String(eventId || '').trim()
+    if (!id) return { content: [{ type: 'text', text: '🔴 缺少 eventId' }] }
+    const targets = Array.from(new Set(
+      (Array.isArray(targetUids) ? targetUids : []).map((uid) => String(uid || '').trim()).filter(Boolean),
+    ))
+    if (!targets.length) return { content: [{ type: 'text', text: '🔴 至少需要一位被邀请人' }] }
+    const invalid = targets.filter((uid) => !/^1\d+$/.test(uid))
+    if (invalid.length) {
+      return {
+        content: [{
+          type: 'text',
+          text: `🔴 被邀请人必须是正式用户 uid：${invalid.join('、')}。如果用户给的是名字或备注，请先用 qingshi_friend_list / qingshi_kinship 解析成 uid。`,
+        }],
+      }
+    }
+
+    const result = await request.httpRequest('/add_event_share', {
+      event_id: id,
+      target_uids: targets,
+    })
+    const err = fmtError(result)
+    if (err) return { content: [{ type: 'text', text: `🔴 邀请失败：${err}` }] }
+
+    const data = fmtData(result) || {}
+    const inviteUids = (Array.isArray(data.invite_uids) ? data.invite_uids : targets).map(String)
+    const profiles = await fetchProfiles(targets)
+    const names = targets.map((uid) => (profiles.get(String(uid)) || {}).nickname || uid)
+
+    const lines = [
+      '✅ 共同经历邀请已发出',
+      '',
+      `事件：${id}`,
+      `被邀请：${names.join('、')}（${targets.length} 人）`,
+      `当前待确认：${inviteUids.length} 人`,
+      '',
+      '接下来：',
+      '  · 审批消息会发给被邀请人本人或其管理者（如父母/监护人），不是一定发给被邀请人。',
+      '  · 对方同意后，这条事件会进入 TA 的生涯时间轴；拒绝后仍可重新邀请。',
+      '  · 目前没有撤回邀请的接口，发出前请确认清楚。',
+    ]
+
+    const block = internalBlock([
+      ['event_id', id],
+      ['被邀请 uid', targets.join(',')],
+    ])
+    if (block) {
+      lines.push('')
+      lines.push(block)
+    }
+    return { content: [{ type: 'text', text: lines.join('\n') }] }
+  }
+)
+
+// ══════════════════════════════════════════════════════════════════
+// Phase 10：补充业务能力（14）
+//   · 好友写操作：follow/add | remove | update | group/create|rename|remove
+//   · 生涯分享：create_share | get_share_list | update_share | delete_share | set_default_share
+//   · 生涯互动：add_event_comment | get_event_comment_list | get_event_comment_replies
+//               | delete_event_comment | add_career_like
+//   · 生涯删除 / 隐私：delete_event | edit_career_event_privacy_setting
+//   · 族谱设置：family privacy | accept_invite | set_primary_child_family
+//   · 组织发现：search_org_list | get_my_favorite_org_list | toggle_org_favorite | get_org_detail
+//
+// 设计原则（对应用户要求「说明使用场景、不要频繁调用」）：
+//   · 每个工具描述里写清「什么时候用 / 什么时候不要用 / 频率约束」
+//   · 列表类工具一次会话内拿到结果后复用，不轮询、不为每条数据预取
+//   · 写操作要么明确 confirm，要么本身可逆且不会通知别人
+// ══════════════════════════════════════════════════════════════════
+
+async function apiCall(label, path, body = {}) {
+  const result = await request.httpRequest(path, body)
+  const err = fmtError(result)
+  if (err) return { ok: false, text: `🔴 ${label}：${err}`, data: {}, message: '' }
+  const data = fmtData(result) || {}
+  return { ok: true, data, message: String(result?.message || '') }
+}
+
+function briefJson(value) {
+  let text = ''
+  try {
+    text = JSON.stringify(value)
+  } catch {
+    text = String(value)
+  }
+  return text.length > 400 ? `${text.slice(0, 400)}…` : text
+}
+
+function shortDateText(value) {
+  const raw = String(value || '').trim()
+  if (!raw) return ''
+  if (/^\d{13}$/.test(raw)) return new Date(Number(raw)).toISOString().slice(0, 10)
+  if (/^\d{10}$/.test(raw)) return new Date(Number(raw) * 1000).toISOString().slice(0, 10)
+  return raw.slice(0, 10)
+}
+
+const FOLLOW_ACTIONS = new Set(['create', 'rename', 'remove'])
+
+// ─── 51. qingshi_friend_add ───────────────────────────────────────
+server.tool(
+  'qingshi_friend_add',
+  '把某人加入好友（单向关注/收藏），已关注时只更新分组和备注。使用场景：用户明确说「把某人加为好友 / 收藏某人」。不要因为聊天里提到某人就自动调用；一次会话内不要重复添加，先查 qingshi_friend_list。不会通知对方，也不需要对方同意。',
+  {
+    targetUid: z.string().describe('对方 uid（名字/备注先用 qingshi_friend_list 或 qingshi_kinship 解析）'),
+    groupId: z.string().optional().describe('好友分组 ID，不传=默认分组'),
+    remark: z.string().optional().describe('备注，最多 20 字'),
+  },
+  async ({ targetUid, groupId, remark = '' }) => {
+    const loginErr = await requireLogin()
+    if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
+    const uid = String(targetUid || '').trim()
+    if (!/^1\d+$/.test(uid)) return { content: [{ type: 'text', text: '🔴 targetUid 必须是正式用户 uid' }] }
+    if (String(remark).trim().length > 20) return { content: [{ type: 'text', text: '🔴 备注最多 20 字' }] }
+
+    const body = { target_uid: uid }
+    if (groupId) body.group_id = groupId
+    if (String(remark).trim()) body.remark = String(remark).trim()
+    const result = await apiCall('添加好友失败', '/follow/add', body)
+    if (!result.ok) return { content: [{ type: 'text', text: result.text }] }
+
+    const profiles = await fetchProfiles([uid])
+    const name = (profiles.get(String(uid)) || {}).nickname || uid
+    return {
+      content: [{
+        type: 'text',
+        text: [
+          `✅ 已加入好友：${name}${String(remark).trim() ? `（备注「${String(remark).trim()}」）` : ''}`,
+          '说明：单向关注，不会通知对方；重复添加只会更新分组 / 备注。',
+          '',
+          internalBlock([['uid', uid], ['分组', groupId || 'default']]),
+        ].filter(Boolean).join('\n'),
+      }],
+    }
+  }
+)
+
+// ─── 52. qingshi_friend_remove ────────────────────────────────────
+server.tool(
+  'qingshi_friend_remove',
+  '取消关注某个好友。使用场景：用户明确说「取消收藏 / 删掉这个好友」。只是移除自己的关注关系，不会删除对方账号，也不会通知对方。必须先确认再调用。',
+  {
+    targetUid: z.string().describe('要取消关注的好友 uid'),
+    confirm: z.boolean().describe('用户明确同意后传 true'),
+  },
+  async ({ targetUid, confirm }) => {
+    if (confirm !== true) {
+      return { content: [{ type: 'text', text: '🔴 取消关注后，好友列表和分组里会移除这个人（不会通知对方）。请确认后传 confirm=true。' }] }
+    }
+    const loginErr = await requireLogin()
+    if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
+    const uid = String(targetUid || '').trim()
+    if (!uid) return { content: [{ type: 'text', text: '🔴 缺少 targetUid' }] }
+
+    const result = await apiCall('取消关注失败', '/follow/remove', { target_uid: uid })
+    if (!result.ok) return { content: [{ type: 'text', text: result.text }] }
+    return { content: [{ type: 'text', text: '✅ 已取消关注。' }] }
+  }
+)
+
+// ─── 53. qingshi_friend_group ─────────────────────────────────────
+server.tool(
+  'qingshi_friend_group',
+  '管理好友分组：新建 / 重命名 / 删除。使用场景：用户明确要整理好友分组时调用一次。不要每次加好友都顺手建分组；先查 qingshi_friend_list 返回的 groups，避免重复创建同名分组。',
+  {
+    action: z.enum(['create', 'rename', 'remove']).describe('create=新建，rename=重命名，remove=删除（组内好友移入默认分组）'),
+    groupId: z.string().optional().describe('rename / remove 时必填'),
+    name: z.string().optional().describe('分组名，1-12 字；create / rename 时必填'),
+    confirm: z.boolean().optional().describe('remove 时必须为 true'),
+  },
+  async ({ action, groupId, name = '', confirm }) => {
+    if (!FOLLOW_ACTIONS.has(action)) return { content: [{ type: 'text', text: '🔴 不支持的 action' }] }
+    const loginErr = await requireLogin()
+    if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
+    const safeName = String(name || '').trim()
+    if ((action === 'create' || action === 'rename') && (!safeName || safeName.length > 12)) {
+      return { content: [{ type: 'text', text: '🔴 分组名需要 1-12 字' }] }
+    }
+    if ((action === 'rename' || action === 'remove') && !groupId) {
+      return { content: [{ type: 'text', text: '🔴 缺少 groupId' }] }
+    }
+    if (action === 'remove' && confirm !== true) {
+      return { content: [{ type: 'text', text: '🔴 删除分组会把组内好友移入默认分组。请确认后传 confirm=true。' }] }
+    }
+
+    const path = action === 'create'
+      ? '/follow/group/create'
+      : action === 'rename' ? '/follow/group/rename' : '/follow/group/remove'
+    const body = action === 'create'
+      ? { name: safeName }
+      : action === 'rename' ? { group_id: groupId, name: safeName } : { group_id: groupId }
+    const result = await apiCall('分组操作失败', path, body)
+    if (!result.ok) return { content: [{ type: 'text', text: result.text }] }
+
+    const text = action === 'create'
+      ? `✅ 已创建分组「${safeName}」`
+      : action === 'rename' ? `✅ 分组已重命名为「${safeName}」` : '✅ 分组已删除，组内好友已移入默认分组。'
+    return { content: [{ type: 'text', text }] }
+  }
+)
+
+// ─── 54. qingshi_share_list ───────────────────────────────────────
+server.tool(
+  'qingshi_share_list',
+  '查看自己（或可管理用户）已有的生涯分享。使用场景：准备创建、修改、删除或设置默认分享前，先调用一次拿到 share_id。不要轮询，也不要在普通聊天里反复查询；同一会话内结果可复用。',
+  {
+    targetUid: z.string().optional().describe('查谁的分享，不传=自己'),
+  },
+  async ({ targetUid }) => {
+    const loginErr = await requireLogin()
+    if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
+    const body = {}
+    if (targetUid) body.target_uid = targetUid
+    const result = await apiCall('查询分享列表失败', '/get_share_list', body)
+    if (!result.ok) return { content: [{ type: 'text', text: result.text }] }
+    const list = Array.isArray(result.data.share_list) ? result.data.share_list : []
+    if (!list.length) {
+      return { content: [{ type: 'text', text: '还没有创建过生涯分享。用户需要时可用 qingshi_share_create 创建。' }] }
+    }
+
+    const lines = [`🔗 生涯分享（${list.length} 条）`, '']
+    const idRows = []
+    list.forEach((item, index) => {
+      const count = Array.isArray(item.event_ids) ? item.event_ids.length : 0
+      lines.push(`  ${index + 1}. ${item.title || '未命名分享'}${item.is_default ? ' · 默认分享' : ''} · ${count} 个事件 · 创建于 ${shortDateText(item.created_at) || '-'}`)
+      idRows.push([`第 ${index + 1} 条`, item.share_id])
+    })
+    lines.push('', '👉 修改 / 删除 / 设为默认：qingshi_share_manage；创建新分享：qingshi_share_create。')
+    const block = internalBlock(idRows)
+    if (block) {
+      lines.push('')
+      lines.push(block)
+    }
+    return { content: [{ type: 'text', text: lines.join('\n') }] }
+  }
+)
+
+// ─── 55. qingshi_share_create ─────────────────────────────────────
+server.tool(
+  'qingshi_share_create',
+  '创建一条生涯分享（把若干事件打包成可分享的链接/小程序码）。使用场景：用户明确要「分享某几条经历」时调用。创建前先让用户确认标题和事件范围；不要为同一批事件反复创建重复分享，先查 qingshi_share_list。',
+  {
+    eventIds: z.array(z.string()).min(1).describe('要分享的事件 ID 列表（至少 1 个）'),
+    title: z.string().optional().describe('分享标题，不填=未命名分享'),
+    hideAge: z.boolean().optional().describe('是否隐藏年龄，默认 false'),
+    targetUid: z.string().optional().describe('给可管理用户创建分享时传对方 uid'),
+    ofType: z.enum(['user', 'organization']).optional().describe('分享对象类型，默认 user'),
+    timeRange: z.any().optional().describe('时间范围过滤（可选，原样传给后端）'),
+  },
+  async ({ eventIds, title = '', hideAge = false, targetUid, ofType, timeRange }) => {
+    const loginErr = await requireLogin()
+    if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
+    if (!Array.isArray(eventIds) || !eventIds.length) {
+      return { content: [{ type: 'text', text: '🔴 至少需要 1 个事件' }] }
+    }
+    const body = {
+      event_ids: eventIds,
+      title: String(title || '').trim(),
+      hide_age: Boolean(hideAge),
+    }
+    if (targetUid) body.target_uid = targetUid
+    if (ofType) body.of_type = ofType
+    if (timeRange) body.time_range = timeRange
+
+    const result = await apiCall('创建分享失败', '/create_share', body)
+    if (!result.ok) return { content: [{ type: 'text', text: result.text }] }
+    const shareId = String(result.data.share_id || '').trim()
+    return {
+      content: [{
+        type: 'text',
+        text: [
+          '✅ 生涯分享已创建',
+          `标题：${String(title || '').trim() || '未命名分享'}`,
+          `事件：${eventIds.length} 个`,
+          '说明：新分享默认不是「默认分享」，陌生人暂时看不到；需要时用 qingshi_share_manage 设为默认。',
+          '',
+          internalBlock([['share_id', shareId]]),
+        ].filter(Boolean).join('\n'),
+      }],
+    }
+  }
+)
+
+// ─── 56. qingshi_share_manage ────────────────────────────────────
+server.tool(
+  'qingshi_share_manage',
+  '修改 / 删除 / 设置默认分享。使用场景：用户明确要调整某条已有分享时调用；先用 qingshi_share_list 拿 share_id。删除和「设为默认」会影响别人能否看到，必须先确认；不要频繁切换默认分享。',
+  {
+    shareId: z.string().describe('分享 ID（先调 qingshi_share_list）'),
+    action: z.enum(['update', 'delete', 'set_default', 'unset_default']).describe('要执行的操作'),
+    title: z.string().optional().describe('update 时可选'),
+    eventIds: z.array(z.string()).optional().describe('update 时可选，替换事件列表'),
+    hideAge: z.boolean().optional().describe('update 时可选'),
+    timeRange: z.any().optional().describe('update 时可选'),
+    confirm: z.boolean().optional().describe('delete / set_default 时必须为 true'),
+  },
+  async ({ shareId, action, title, eventIds, hideAge, timeRange, confirm }) => {
+    const loginErr = await requireLogin()
+    if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
+    const id = String(shareId || '').trim()
+    if (!id) return { content: [{ type: 'text', text: '🔴 缺少 shareId' }] }
+    if (action === 'delete' && confirm !== true) {
+      return { content: [{ type: 'text', text: '🔴 删除分享后链接/二维码会失效。请确认后传 confirm=true。' }] }
+    }
+    if (action === 'set_default' && confirm !== true) {
+      return { content: [{ type: 'text', text: '🔴 设为默认分享后，陌生人或好友搜索到你会看到这条分享。请确认后传 confirm=true。' }] }
+    }
+
+    let path = ''
+    let body = {}
+    if (action === 'update') {
+      path = '/update_share'
+      body = { share_id: id }
+      if (title !== undefined) body.title = title
+      if (eventIds !== undefined) body.event_ids = eventIds
+      if (hideAge !== undefined) body.hide_age = hideAge
+      if (timeRange !== undefined) body.time_range = timeRange
+    } else if (action === 'delete') {
+      path = '/delete_share'
+      body = { share_id: id }
+    } else {
+      path = '/set_default_share'
+      body = { share_id: id, is_default: action === 'set_default' }
+    }
+
+    const result = await apiCall('分享操作失败', path, body)
+    if (!result.ok) return { content: [{ type: 'text', text: result.text }] }
+    const labels = {
+      update: '✅ 分享已更新。',
+      delete: '✅ 分享已删除，原链接 / 二维码将失效。',
+      set_default: '✅ 已设为默认分享。陌生人或好友搜索到你时可以看到这条分享。',
+      unset_default: '✅ 已取消默认分享。',
+    }
+    return { content: [{ type: 'text', text: labels[action] }] }
+  }
+)
+
+// ─── 57. qingshi_event_comments ──────────────────────────────────
+server.tool(
+  'qingshi_event_comments',
+  '查看某条生涯事件的评论；传 rootCommentId 时展开某条顶层评论的回复。使用场景：用户明确问「这条事件有什么评论」时调用一次。不要为每条事件预取评论，也不要轮询；回复只在用户点开时再查。',
+  {
+    eventId: z.string().describe('事件 ID'),
+    rootCommentId: z.string().optional().describe('传了就查这条顶层评论的回复'),
+    page: z.number().int().min(1).optional().describe('页码，默认 1'),
+    pageSize: z.number().int().min(1).max(50).optional().describe('每页条数，默认 20'),
+  },
+  async ({ eventId, rootCommentId, page = 1, pageSize = 20 }) => {
+    const loginErr = await requireLogin()
+    if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
+    const id = String(eventId || '').trim()
+    if (!id) return { content: [{ type: 'text', text: '🔴 缺少 eventId' }] }
+
+    const isReplies = Boolean(rootCommentId)
+    const result = isReplies
+      ? await apiCall('查询回复失败', '/get_event_comment_replies', { event_id: id, root_comment_id: rootCommentId })
+      : await apiCall('查询评论失败', '/get_event_comment_list', { event_id: id, page, page_size: pageSize })
+    if (!result.ok) return { content: [{ type: 'text', text: result.text }] }
+
+    const list = result.data.comment_list || result.data.list || result.data.comments
+      || result.data.reply_list || result.data.replies || []
+    const items = Array.isArray(list) ? list : []
+    const uids = items.map((item) => item.uid).filter(Boolean)
+    const profiles = await fetchProfiles(uids)
+    const nameOf = (uid) => (profiles.get(String(uid)) || {}).nickname || '某位用户'
+
+    const lines = [
+      isReplies ? `💬 评论回复（${items.length} 条）` : `💬 事件评论（${items.length} 条）`,
+      '',
+    ]
+    if (!items.length) lines.push('  （暂无）')
+    items.forEach((item, index) => {
+      const replyCount = Number(item.reply_count || item.replies_count || 0)
+      lines.push(`  ${index + 1}. ${nameOf(item.uid)}${replyCount ? `（${replyCount} 条回复）` : ''} · ${String(item.created_at || '').slice(0, 16)}`)
+      lines.push(`     ${String(item.content || '').slice(0, 200)}`)
+      if (item.like_count) lines.push(`     👍 ${item.like_count}`)
+    })
+    if (!isReplies && items.length) {
+      lines.push('', '👉 展开某条顶层评论的回复：再调用一次并传 rootCommentId。')
+    }
+    const block = internalBlock(items.map((item, index) => [`第 ${index + 1} 条`, item.comment_id]))
+    if (block) {
+      lines.push('')
+      lines.push(block)
+    }
+    return { content: [{ type: 'text', text: lines.join('\n') }] }
+  }
+)
+
+// ─── 58. qingshi_event_comment_add ───────────────────────────────
+server.tool(
+  'qingshi_event_comment_add',
+  '给生涯事件发表评论或回复。使用场景：用户明确要求评论某条事件时调用。内容 1-500 字，会经过内容审核；后端有每日互动上限，不要批量刷评论，也不要替用户自动评论。',
+  {
+    eventId: z.string().describe('事件 ID'),
+    content: z.string().describe('评论内容，1-500 字'),
+    parentCommentId: z.string().optional().describe('回复某条评论时传对方 comment_id'),
+  },
+  async ({ eventId, content, parentCommentId }) => {
+    const loginErr = await requireLogin()
+    if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
+    const id = String(eventId || '').trim()
+    const text = String(content || '').trim()
+    if (!id) return { content: [{ type: 'text', text: '🔴 缺少 eventId' }] }
+    if (!text || text.length > 500) return { content: [{ type: 'text', text: '🔴 评论内容需为 1-500 字' }] }
+
+    const body = { event_id: id, content: text }
+    if (parentCommentId) body.parent_comment_id = parentCommentId
+    const result = await apiCall('发表评论失败', '/add_event_comment', body)
+    if (!result.ok) return { content: [{ type: 'text', text: result.text }] }
+    const commentId = result.data.comment_id || ''
+    return {
+      content: [{
+        type: 'text',
+        text: `✅ 评论已发表。${commentId ? `\n${internalBlock([['comment_id', commentId]])}` : ''}`,
+      }],
+    }
+  }
+)
+
+// ─── 59. qingshi_event_comment_delete ────────────────────────────
+server.tool(
+  'qingshi_event_comment_delete',
+  '删除自己发表的评论，或事件归属管理员删除评论（顶层评论会级联删除回复）。使用场景：用户明确要删除某条评论。删除不可恢复，必须先确认；不要批量清理。',
+  {
+    commentId: z.string().describe('评论 ID（从 qingshi_event_comments 获取）'),
+    confirm: z.boolean().describe('用户明确同意后传 true'),
+  },
+  async ({ commentId, confirm }) => {
+    if (confirm !== true) return { content: [{ type: 'text', text: '🔴 删除评论不可恢复（顶层评论会连同回复一起删除）。请确认后传 confirm=true。' }] }
+    const loginErr = await requireLogin()
+    if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
+    const id = String(commentId || '').trim()
+    if (!id) return { content: [{ type: 'text', text: '🔴 缺少 commentId' }] }
+
+    const result = await apiCall('删除评论失败', '/delete_event_comment', { comment_id: id })
+    if (!result.ok) return { content: [{ type: 'text', text: result.text }] }
+    return { content: [{ type: 'text', text: '✅ 评论已删除。' }] }
+  }
+)
+
+// ─── 60. qingshi_event_like ──────────────────────────────────────
+server.tool(
+  'qingshi_event_like',
+  '给生涯事件或评论点赞。使用场景：用户明确说「点赞」时调用一次。注意：接口只累加，没有取消点赞；同一对象不要重复调用，后端有每日互动上限。',
+  {
+    targetType: z.enum(['event', 'comment']).describe('点赞对象类型'),
+    targetId: z.string().describe('事件 ID 或评论 ID'),
+  },
+  async ({ targetType, targetId }) => {
+    const loginErr = await requireLogin()
+    if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
+    const id = String(targetId || '').trim()
+    if (!id) return { content: [{ type: 'text', text: '🔴 缺少 targetId' }] }
+    const result = await apiCall('点赞失败', '/add_career_like', { target_type: targetType, target_id: id })
+    if (!result.ok) return { content: [{ type: 'text', text: result.text }] }
+    return { content: [{ type: 'text', text: '✅ 已点赞（接口只累加，没有取消点赞）。' }] }
+  }
+)
+
+// ─── 61. qingshi_event_delete ────────────────────────────────────
+server.tool(
+  'qingshi_event_delete',
+  '删除一条生涯事件。使用场景：用户明确要删除某条事件。删除不可恢复，已分享/共同经历的人也会失去这条记录，必须先确认；不要批量删除。',
+  {
+    eventId: z.string().describe('事件 ID'),
+    confirm: z.boolean().describe('用户明确同意后传 true'),
+  },
+  async ({ eventId, confirm }) => {
+    if (confirm !== true) {
+      return { content: [{ type: 'text', text: '🔴 删除事件不可恢复，共同经历人也会看不到这条记录。请确认后传 confirm=true。' }] }
+    }
+    const loginErr = await requireLogin()
+    if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
+    const id = String(eventId || '').trim()
+    if (!id) return { content: [{ type: 'text', text: '🔴 缺少 eventId' }] }
+    const result = await apiCall('删除事件失败', '/delete_event', { event_id: id })
+    if (!result.ok) return { content: [{ type: 'text', text: result.text }] }
+    return { content: [{ type: 'text', text: '✅ 事件已删除。' }] }
+  }
+)
+
+// ─── 62. qingshi_event_privacy_set ───────────────────────────────
+server.tool(
+  'qingshi_event_privacy_set',
+  '修改单条生涯事件的可见范围：all=所有人，private=仅自己/可管理人，selected=指定人。使用场景：用户明确要求「这条只给某人看 / 设为私密」时调用；不要批量改隐私，也不要默认替用户收紧或放开。',
+  {
+    eventId: z.string().describe('事件 ID'),
+    privacySetting: z.enum(['all', 'private', 'selected']).describe('可见范围'),
+    designatedUids: z.array(z.string()).optional().describe('selected 时必填：可查看的 uid 列表'),
+  },
+  async ({ eventId, privacySetting, designatedUids = [] }) => {
+    const loginErr = await requireLogin()
+    if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
+    const id = String(eventId || '').trim()
+    if (!id) return { content: [{ type: 'text', text: '🔴 缺少 eventId' }] }
+    if (privacySetting === 'selected' && !designatedUids.length) {
+      return { content: [{ type: 'text', text: '🔴 selected 模式需要提供 designatedUids' }] }
+    }
+    const result = await apiCall('修改隐私设置失败', '/edit_career_event_privacy_setting', {
+      event_id: id,
+      privacy_setting: privacySetting,
+      designated_uid: designatedUids,
+    })
+    if (!result.ok) return { content: [{ type: 'text', text: result.text }] }
+    return { content: [{ type: 'text', text: `✅ 已把该事件设为「${privacySetting}」。` }] }
+  }
+)
+
+// ─── 63. qingshi_family_settings ─────────────────────────────────
+server.tool(
+  'qingshi_family_settings',
+  '族谱相关设置：查看/修改家庭隐私、接受家庭邀请、设置主要子家庭。使用场景：用户明确要调整家庭隐私或处理邀请时调用；不要顺手改隐私。接受邀请会直接建立家庭关系，必须确认。',
+  {
+    action: z.enum(['get_privacy', 'set_privacy', 'accept_invite', 'set_primary']).describe('要执行的操作'),
+    uid: z.string().optional().describe('目标用户 uid；不传=自己'),
+    privacySetting: z.string().optional().describe('set_privacy 时必填，取值以后端支持为准'),
+    recordId: z.string().optional().describe('accept_invite 时必填：邀请记录 ID'),
+    familyId: z.string().optional().describe('set_primary 时必填：family_id'),
+    confirm: z.boolean().optional().describe('accept_invite 时必须为 true'),
+  },
+  async ({ action, uid, privacySetting, recordId, familyId, confirm }) => {
+    const loginErr = await requireLogin()
+    if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
+    const currentUid = await request.getCurrentUid()
+    const targetUid = String(uid || currentUid)
+    let path = ''
+    let body = {}
+    let label = ''
+
+    if (action === 'get_privacy') {
+      path = '/family_tree/get_user_family_privacy_setting'
+      body = { uid: targetUid }
+      label = '查询家庭隐私失败'
+    } else if (action === 'set_privacy') {
+      if (!privacySetting) return { content: [{ type: 'text', text: '🔴 缺少 privacySetting' }] }
+      path = '/family_tree/edit_user_family_privacy_setting'
+      body = { uid: targetUid, privacy_setting: privacySetting }
+      label = '修改家庭隐私失败'
+    } else if (action === 'accept_invite') {
+      if (!recordId) return { content: [{ type: 'text', text: '🔴 缺少 recordId' }] }
+      if (confirm !== true) return { content: [{ type: 'text', text: '🔴 接受邀请会直接建立家庭关系，且没有撤回入口。请确认后传 confirm=true。' }] }
+      path = '/family_tree/accept_invite'
+      body = { record_id: recordId }
+      label = '接受邀请失败'
+    } else {
+      if (!familyId) return { content: [{ type: 'text', text: '🔴 缺少 familyId' }] }
+      path = '/family_tree/set_primary_child_family'
+      body = { uid: targetUid, family_id: familyId }
+      label = '设置主要家庭失败'
+    }
+
+    const result = await apiCall(label, path, body)
+    if (!result.ok) return { content: [{ type: 'text', text: result.text }] }
+
+    if (action === 'get_privacy') {
+      const raw = result.data
+      const value = raw.privacy_setting || raw.setting || raw
+      return { content: [{ type: 'text', text: `家庭隐私设置：${typeof value === 'string' ? value : briefJson(value)}` }] }
+    }
+    const labels = {
+      set_privacy: '✅ 家庭隐私设置已更新。',
+      accept_invite: '✅ 已接受家庭邀请，家庭关系已建立。',
+      set_primary: '✅ 已设置主要子家庭。',
+    }
+    return { content: [{ type: 'text', text: labels[action] || '✅ 操作完成。' }] }
+  }
+)
+
+// ─── 64. qingshi_org_discover ────────────────────────────────────
+server.tool(
+  'qingshi_org_discover',
+  '发现组织：搜索、看收藏、收藏/取消收藏、看组织详情。使用场景：用户要找组织、看某个组织资料或收藏组织时调用。搜索/详情一次会话内不要反复调用；收藏切换是幂等偏好的，不要连续切换。',
+  {
+    action: z.enum(['search', 'favorites', 'toggle_favorite', 'detail']).describe('要执行的操作'),
+    keyword: z.string().optional().describe('search 时的关键词'),
+    orgId: z.string().optional().describe('detail / toggle_favorite 时必填'),
+  },
+  async ({ action, keyword = '', orgId }) => {
+    const loginErr = await requireLogin()
+    if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
+    let path = ''
+    let body = {}
+    let label = ''
+
+    if (action === 'search') {
+      path = '/organization/search_org_list'
+      body = { keyword: String(keyword || '').trim() }
+      label = '搜索组织失败'
+    } else if (action === 'favorites') {
+      path = '/organization/get_my_favorite_org_list'
+      label = '查询收藏组织失败'
+    } else if (action === 'toggle_favorite') {
+      if (!orgId) return { content: [{ type: 'text', text: '🔴 缺少 orgId' }] }
+      path = '/organization/toggle_org_favorite'
+      body = { org_id: orgId }
+      label = '切换组织收藏失败'
+    } else {
+      if (!orgId) return { content: [{ type: 'text', text: '🔴 缺少 orgId' }] }
+      path = '/organization/get_org_detail'
+      body = { org_id: orgId }
+      label = '查询组织详情失败'
+    }
+
+    const result = await apiCall(label, path, body)
+    if (!result.ok) return { content: [{ type: 'text', text: result.text }] }
+
+    if (action === 'search' || action === 'favorites') {
+      const list = result.data.org_list || result.data.list || result.data.items || []
+      const items = Array.isArray(list) ? list : []
+      const lines = [action === 'search' ? `🔎 组织搜索结果（${items.length}）` : `⭐ 我的收藏组织（${items.length}）`, '']
+      if (!items.length) lines.push('  （没有符合条件的组织）')
+      const idRows = []
+      items.forEach((item, index) => {
+        const name = item.name || item.org_name || '未命名组织'
+        const count = item.member_count || item.member_num || ''
+        lines.push(`  ${index + 1}. ${name}${count ? ` · ${count} 人` : ''}${item.is_favorite ? ' · 已收藏' : ''}`)
+        idRows.push([`第 ${index + 1} 个`, item.org_id])
+      })
+      const block = internalBlock(idRows)
+      if (block) {
+        lines.push('')
+        lines.push(block)
+      }
+      return { content: [{ type: 'text', text: lines.join('\n') }] }
+    }
+
+    if (action === 'toggle_favorite') {
+      return { content: [{ type: 'text', text: '✅ 已切换该组织的收藏状态。' }] }
+    }
+    return { content: [{ type: 'text', text: `组织详情：${briefJson(result.data)}` }] }
+  }
+)
+
 // ─── 图片录入 V3 完成标记 ────────────────────────────────────────
 const IMPORT_V3_TOOLS = 12
 
 // ══════════════════════════════════════════════════════════════════
-// Phase 1-5 全部完成！共 38 个工具注册完毕
+// Phase 1-10 全部完成！共 64 个工具注册完毕
 // ══════════════════════════════════════════════════════════════════
 
 // ─── 启动 ──────────────────────────────────────────────────────────
@@ -3987,13 +5662,18 @@ async function main() {
   const transport = new StdioServerTransport()
   await server.connect(transport)
   logger(`MCP server ready: ${EVENT_TAGS.length} eventTags · API=${API_BASE}`)
-  logger(`已注册 38 个工具：`)
+  logger(`已注册 64 个工具：`)
   logger(`  Phase 1（2）：ping + event_tags`)
   logger(`  Phase 2（8）：login + me + profile + family_all + kinship + family_add + manageable_list + profile_update`)
   logger(`  Phase 3（7）：career_list + career_detail + org_career_list + org_career_detail + event_add + event_edit + open_event`)
   logger(`  ⛔ 已禁用：event_delete（删除只能由用户在 H5 页面手动操作）`)
   logger(`  Phase 4（6）：org_list + org_tree + org_branch + org_add_member + org_remove_member + org_invite_qr`)
   logger(`  Phase 5（12）：import_local_start + import_tools_check + import_optimize + import_classify + import_status + import_commit + import_cancel + import_phone_start + import_phone_pull + import_places + import_view_images + import_existing_events`)
+  logger(`  Phase 6（5）：time_capsule_list + time_capsule_detail + time_capsule_create + time_capsule_mark_read + time_capsule_delete`)
+  logger(`  Phase 7（4）：message_list + message_unread_count + message_detail + message_approve`)
+  logger(`  Phase 8（2）：friend_list + search_user`)
+  logger(`  Phase 9（1）：event_invite`)
+  logger(`  Phase 10（14）：friend_add + friend_remove + friend_group + share_list + share_create + share_manage + event_comments + event_comment_add + event_comment_delete + event_like + event_delete + event_privacy_set + family_settings + org_discover`)
 }
 
 main().catch((err) => {
