@@ -72,15 +72,20 @@
 ### 1. 准备
 
 - 一个青史账号（小程序或 [官网](https://www.iyouwc.cn) 注册）
-- Node.js **>= 22.19**（DSH 要求；其他客户端最低 22.4）
+- Node.js **>= 22.4**（DSH 自身可能要求更高版本，以 DSH 安装提示为准）
 - 一个支持 MCP 的 AI 客户端
 
-### 2. 安装
+### 2. 安装（源码）
+
+当前**不发布 npm 包**，直接克隆仓库安装：
 
 ```bash
+git clone https://github.com/qq1003240666/qingshi-agent.git
 cd qingshi-agent
 npm install
 ```
+
+下面所有 `<项目绝对路径>` 都指这个克隆目录。
 
 ### 3. 接入客户端
 
@@ -130,16 +135,23 @@ npm install
 
 **DeepSeek Harness（DSH）**
 
-发布 npm 后，作为 DSH 插件安装（推荐）：
+当前没有 npm 包，直接从 GitHub 源码安装：
 
 ```bash
-npx -y @deepseek-ai/dsh plugin --profile web add qingshi-agent-v2
+npx -y @deepseek-ai/dsh plugin --profile web add git+https://github.com/qq1003240666/qingshi-agent.git
 ```
 
-包内 `cordis.patch.yml` 会自动插入 MCP 客户端，工具名变成 `mcp__qingshi__*`。
+安装后 DSH 会读取包内的 `cordis.patch.yml`，自动插入 MCP 客户端，工具名变成 `mcp__qingshi__*`。
+`cordis.patch.yml` 会以当前 DSH profile 目录为 `cwd`，直接运行 profile 内安装的 `server.mjs`，所以不需要 npm 发布。
 如果 profile 里缺少官方客户端插件，先补装 `@deepseek-ai/dsh-mcp-client`。
 
-本地开发、还没发布 npm 时，可手动写 `~/.dsh/profiles/web/cordis.patch.yml`：
+也可以使用本地克隆安装：
+
+```bash
+npx -y @deepseek-ai/dsh plugin --profile web add "<项目绝对路径>"
+```
+
+如果自动 patch 没有生效，可手动写 `~/.dsh/profiles/web/cordis.patch.yml`：
 
 ```yaml
 - insert:
@@ -155,8 +167,8 @@ npx -y @deepseek-ai/dsh plugin --profile web add qingshi-agent-v2
 
 验证：`npx -y @deepseek-ai/dsh --profile web --dump-config`。
 
-DSH 注意：要求 Node **^22.19 或 >=24**；它会过滤掉环境里像凭证的变量和所有 `DSH_*` 变量，
-自定义 `QINGSHI_HOME` 要写在 `config.env` 里。
+DSH 注意：DSH 自身有 Node 版本要求（以 `dsh --version` 或安装提示为准）；本插件要求 Node **>= 22.4**。
+它会过滤掉环境里像凭证的变量和所有 `DSH_*` 变量，自定义 `QINGSHI_HOME` 要写在 `config.env` 里。
 
 **环境变量（都可省略）**
 
@@ -304,7 +316,7 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 3. **预览页只在本地**：只绑 `127.0.0.1`，端口随机，URL 带一次性密钥，闲置 30 分钟自动关闭。
 4. **照片只读**：导入时复制到临时目录，原文件不改名、不移动、不删除，任务结束清理临时区。
 5. **写入必须确认**：导入、发胶囊、审批等写操作都需要明确的 `confirm=true`。
-6. **没有删除接口**：删除生涯事件只能由你在青史页面手动操作。
+6. **删除必须确认**：`qingshi_event_delete` 删除事件不可恢复；共享事件传 `careerUid` 只让某位共同经历人退出共享，不删除原事件。
 7. **不为闲聊拉隐私**：提到人名不等于要查数据，只有问题确实需要时才拉取资料或生涯。
 8. **不做数据买卖**：青史是公益项目，不靠出卖数据获利。
 9. **共同经历邀请不可撤回**：发出后会通知被邀请人本人或其管理者；只有对方同意后，事件才会进入 TA 的生涯。
@@ -322,6 +334,7 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 | 照片没有拍摄时间 | 文件里没有 EXIF，需要你确认日期 |
 | 手机照片下载失败 | 临时区会保留，稍后重试 `qingshi_import_phone_pull` |
 | 好友工具没出现 | 新版本需要重启 MCP 客户端才会加载 |
+| 找不到 npm 包 | 正常，当前只支持源码安装，见「快速开始 → 安装」 |
 | 看不到好友的生涯 | 对方没有设置「默认分享」，只能看基础资料 |
 | 想按编号改某条事件 | 预览页每条事件都有 `#编号`，直接说「把 #3 改成……」 |
 | 邀请了共同经历人但对方没看到 | 需要对方本人或其管理者在消息里同意，同意后才进入 TA 的生涯 |
@@ -331,7 +344,7 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 ## 进阶：工具清单
 
 <details>
-<summary>共 64 个工具（点击展开）</summary>
+<summary>共 65 个工具（点击展开）</summary>
 
 ### 基础
 
@@ -352,6 +365,7 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 | `qingshi_kinship` | 称谓找人 / 两个 uid 推关系 |
 | `qingshi_family_add` | 加家庭成员（二维码 / uid / 虚拟用户，审批制） |
 | `qingshi_manageable_list` | 能管理的所有人（正式 + 虚拟） |
+| `qingshi_manageable_user_detail` | 虚拟用户详情与关联（判断为什么删不掉） |
 | `qingshi_family_settings` | 家庭隐私查看/修改、接受家庭邀请、设置主要子家庭 |
 
 ### 生涯
@@ -372,9 +386,9 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 | `qingshi_event_comment_add` | 发表评论 / 回复（1-500 字，有每日上限） |
 | `qingshi_event_comment_delete` | 删除评论（需确认，顶层评论级联删回复） |
 | `qingshi_event_like` | 给事件 / 评论点赞（只累加，无取消） |
-| `qingshi_event_delete` | 删除事件（不可恢复，需确认） |
+| `qingshi_event_delete` | 删除事件；传 careerUid 可只让某位共同经历人退出共享 |
 | `qingshi_event_privacy_set` | 设置单条事件可见范围（all / private / selected） |
-| `qingshi_open_event` | 打开 H5 事件详情页（删除 / 编辑手动操作） |
+| `qingshi_open_event` | 打开 H5 事件详情页（备用入口） |
 
 ### 组织
 
@@ -443,7 +457,7 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 
 ```text
 qingshi-agent/
-├── server.mjs            MCP server 入口（64 个工具）
+├── server.mjs            MCP server 入口（65 个工具）
 ├── lib/
 │   ├── local-import.js   照片扫描、复制、EXIF 时间聚类、分组计划
 │   ├── exif.js           只读 EXIF 解析（拍摄时间 / GPS / 设备）
@@ -452,9 +466,7 @@ qingshi-agent/
 │   ├── geocode.js        GPS 逆地理编码（带缓存）
 │   ├── lossless-tools.js jpegtran / oxipng 无损压缩
 │   └── ...               请求、登录、工作区、上传等基础模块
-├── cordis.patch.yml      DSH 组合包配置层（安装后自动插入 MCP 客户端）
-├── scripts/
-│   └── prepare-dsh-bundle.mjs  发布前对齐 DSH 补丁里的版本号
+├── cordis.patch.yml      DSH 组合包配置层（源码安装时自动插入 MCP 客户端）
 ├── README.md
 ├── .gitignore
 └── package.json

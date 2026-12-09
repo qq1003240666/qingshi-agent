@@ -1,25 +1,31 @@
 # DeepSeek Harness 组合包（bundle）配置层。
 #
-# 安装方式：
-#   npx -y @deepseek-ai/dsh plugin --profile web add qingshi-agent-v2
+# 本插件不发布 npm 包，按源码安装（二选一）：
+#   A. 直接装 GitHub 源码：
+#      npx -y @deepseek-ai/dsh plugin --profile web add git+https://github.com/qq1003240666/qingshi-agent.git
+#   B. 本地克隆后安装：
+#      git clone https://github.com/qq1003240666/qingshi-agent.git
+#      cd qingshi-agent && npm install
+#      npx -y @deepseek-ai/dsh plugin --profile web add "<本地绝对路径>"
 #
-# 安装后 DSH 会按这里的内容插入一个 MCP 客户端实例，
-# 由 npx 拉起本包自带的 MCP Server（bin: qingshi-mcp-v2）。
+# 安装后 DSH 会按这里的内容插入 MCP 客户端，
+# 由 node 直接运行 profile 内安装的 server.mjs，不依赖 npm 包。
 # 工具在会话里以 mcp__qingshi__* 命名。
 #
 # 设计约束：
 #   · 不写任何本机绝对路径，避免插件市场的 rows-resolvable 检查失败
-#   · 版本号由 scripts/prepare-dsh-bundle.mjs 在 npm pack / publish 前自动对齐
+#   · cwd 在加载时解析为当前 DSH profile 目录
 - insert:
     - id: qingshi
       name: '@deepseek-ai/dsh-mcp-client'
       config:
         serverName: qingshi
         transport: stdio
-        command: npx
+        command: !!js process.execPath
         args:
-          - '-y'
-          - 'qingshi-agent-v2@0.26.0'
+          - 'node_modules/qingshi-agent-v2/server.mjs'
+        # 当前 profile 目录：$DSH_HOME/profiles/<profile>
+        cwd: !!js (() => { const a = process.argv; let p = process.env.DSH_PROFILE || 'web'; for (let i = 0; i < a.length; i += 1) { if (a[i] === '--profile' && a[i + 1]) p = a[i + 1]; else if (a[i].startsWith('--profile=')) p = a[i].slice(10); } const h = process.env.DSH_HOME || ((process.env.USERPROFILE || process.env.HOME || '.') + '/.dsh'); return h + '/profiles/' + p; })()
         toolCallTimeoutMs: 300000
         # 需要自定义数据目录时取消注释（默认 ~/qingshi-plugin）：
         # env:

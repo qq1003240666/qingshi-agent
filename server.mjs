@@ -191,11 +191,17 @@ function fmtData(result) {
 async function fetchProfiles(uids) {
   const unique = Array.from(new Set((uids || []).filter(Boolean).map(String)))
   if (!unique.length) return new Map()
-  const res = await request.httpRequest('/get_userinfos', { uids: unique.slice(0, 100) })
-  if (!res || res.code !== 200) return new Map()
-  const d = fmtData(res) || {}
-  const items = Array.isArray(d.items) ? d.items : (Array.isArray(d) ? d : [])
-  return new Map(items.map(it => [String(it.uid), it]))
+  const profileMap = new Map()
+  // /get_userinfos 单次最多返回 100 个昵称，超过会静默截断，必须分批查
+  for (let i = 0; i < unique.length; i += 100) {
+    const chunk = unique.slice(i, i + 100)
+    const res = await request.httpRequest('/get_userinfos', { uids: chunk })
+    if (!res || res.code !== 200) continue
+    const d = fmtData(res) || {}
+    const items = Array.isArray(d.items) ? d.items : (Array.isArray(d) ? d : [])
+    for (const it of items) profileMap.set(String(it.uid), it)
+  }
+  return profileMap
 }
 
 function personLabel(profiles, uid) {
@@ -1569,15 +1575,9 @@ server.tool(
       })
     }
 
-    // ③ 批量查资料（一次请求，避免 N 次 /get_userinfo）
+    // ③ 批量查资料（每 100 个 uid 一批，接口单次上限 100）
     const allUids = Array.from(new Set([...familyUids, ...tmpUids]))
-    let profileMap = new Map()
-    if (allUids.length) {
-      const infoRes = await request.httpRequest('/get_userinfos', { uids: allUids.slice(0, 100) })
-      const infoData = fmtData(infoRes) || {}
-      const items = Array.isArray(infoData.items) ? infoData.items : (Array.isArray(infoData) ? infoData : [])
-      profileMap = new Map(items.map(it => [String(it.uid), it]))
-    }
+    const profileMap = await fetchProfiles(allUids)
 
     const fmtPerson = (uid) => {
       const p = profileMap.get(uid) || {}
@@ -1609,6 +1609,95 @@ server.tool(
 
     parts.push('💡 提示：给某个人写记录/改资料前，先调 qingshi_profile 确认能否管理。')
 
+    return { content: [{ type: 'text', text: parts.join('\n') }] }
+  }
+)
+
+// ─── 7.1 qingshi_manageable_user_detail ──────────────────────────
+// 🔗 后端: POST /get_manageable_tmp_user_detail  鉴权 ✅
+//   Body: { target_uid }
+//   返回 career_relation.event_count / family_relation.exists /
+//        organization_relation.exists / engrave_relation.exists
+server.tool(
+  'qingshi_manageable_user_detail',
+  `查看自己管理的虚拟用户的详情与关联情况，用来判断为什么删不掉。
+返回：资料、生涯事件数、族谱 / 组织 / 画布关联。
+如果详情显示有生涯事件、但 qingshi_career_list 看不到事件，说明存在失效链接，需要后端清理。`,
+  {
+    targetUid: z.string().describe('虚拟用户 uid'),
+  },
+  async ({ targetUid }) => {
+    const loginErr = await requireLogin()
+    if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
+    const uid = String(targetUid || '').trim()
+    if (!uid) return { content: [{ type: 'text', text: '🔴 缺少 targetUid' }] }
+
+    const res = await request.httpRequest('/get_manageable_tmp_user_detail', { target_uid: uid })
+    const err = fmtError(res)
+    if (err) return { content: [{ type: 'text', text: err }] }
+    const d = fmtData(res) || {}
+    const user = d.user || {}
+    const careerCount = Number(d.career_relation?.event_count || 0)
+    const familyExists = Boolean(d.family_relation?.exists)
+    const orgExists = Boolean(d.organization_relation?.exists)
+    const engraveExists = Boolean(d.engrave_relation?.exists)
+
+    // 生涯事件数 >0 时，再看一眼生涯列表是否真能读到事件
+    let visibleEventCount = null
+    if (careerCount > 0) {
+      const careerRes = await request.httpRequest('/get_career_list', {
+        uid,
+        of_type: 'user',
+        content_preview_limit: 1,
+      })
+      if (careerRes && careerRes.code === 200) {
+        const careerData = fmtData(careerRes) || {}
+        const eventList = Array.isArray(careerRes.event_list)
+          ? careerRes.event_list
+          : (Array.isArray(careerData.event_list) ? careerData.event_list : [])
+        visibleEventCount = eventList.length
+      }
+    }
+
+    const name = String(user.nickname || user.username || '').trim() || '（未命名）'
+    const parts = [
+      '👤 虚拟用户详情',
+      '',
+      `昵称：${name}`,
+      `生日：${user.birthday || '未设置'}`,
+      `忌日：${user.deathday || '未设置'}`,
+      '',
+      '关联情况：',
+      `  生涯事件：${careerCount} 条`,
+      `  族谱关系：${familyExists ? '有' : '无'}`,
+      `  组织关系：${orgExists ? '有' : '无'}`,
+      `  画布关联：${engraveExists ? '有' : '无'}`,
+    ]
+    if (visibleEventCount !== null) {
+      parts.push(`  生涯列表可见事件：${visibleEventCount} 条`)
+    }
+
+    const blockers = []
+    if (careerCount > 0) {
+      if (visibleEventCount === 0) blockers.push('存在生涯链接，但事件已不存在（失效链接，需要后端清理）')
+      else blockers.push('仍有生涯事件')
+    }
+    if (familyExists) blockers.push('仍在族谱关系中')
+    if (orgExists) blockers.push('仍在组织关系中')
+    if (engraveExists) blockers.push('仍有关联画布图片')
+
+    parts.push('')
+    if (blockers.length) {
+      parts.push(`⛔ 暂时不能删除：${blockers.join('、')}`)
+    } else {
+      parts.push('✅ 当前没有关联，可以删除。')
+    }
+
+    const block = internalBlock([['uid', uid]])
+    if (block) {
+      parts.push('')
+      parts.push(block)
+    }
     return { content: [{ type: 'text', text: parts.join('\n') }] }
   }
 )
@@ -1875,7 +1964,7 @@ server.tool(
     }
 
     parts.push('')
-    parts.push('💡 删除事件：本插件不提供删除，请让用户在 H5 事件详情页手动删除。')
+    parts.push('💡 删除：可调用 qingshi_event_delete。共享事件传 careerUid 可只让某位共同经历人退出共享；不传则删除事件本身。')
 
     const block = internalBlock([
       ['event_id', eventId],
@@ -2007,7 +2096,7 @@ server.tool(
     if (ev.event_tag) parts.push(`标签：${ev.event_tag}`)
     if (ownerOrgId) parts.push(`归属：组织「${orgName}」`)
     parts.push('')
-    parts.push('💡 删除事件：本插件不提供删除，请让用户在 H5 事件详情页手动删除。')
+    parts.push('💡 删除：组织事件需组织管理员，可调用 qingshi_event_delete 删除。')
 
     const block = internalBlock([
       ['event_id', eventId],
@@ -5475,22 +5564,61 @@ server.tool(
 // ─── 61. qingshi_event_delete ────────────────────────────────────
 server.tool(
   'qingshi_event_delete',
-  '删除一条生涯事件。使用场景：用户明确要删除某条事件。删除不可恢复，已分享/共同经历的人也会失去这条记录，必须先确认；不要批量删除。',
+  `删除一条生涯事件，或让某位共同经历人退出共享。
+
+使用场景：用户明确要从某人的生涯里删除某条事件时调用；不要批量删除。
+
+careerUid：
+  · 不传：删除事件本身，所有共同经历人都会同时失去这条记录（不可恢复）。
+  · 传某位共同经历人的 uid：只让 TA 退出共享，原事件保留。
+  · 传归属人自己的 uid：等同于删除事件本身。`,
   {
     eventId: z.string().describe('事件 ID'),
+    careerUid: z.string().optional().describe('从谁的生涯删除：共同经历人 uid = 退出共享；归属人 uid 或不传 = 删除事件本身'),
     confirm: z.boolean().describe('用户明确同意后传 true'),
   },
-  async ({ eventId, confirm }) => {
+  async ({ eventId, careerUid, confirm }) => {
     if (confirm !== true) {
-      return { content: [{ type: 'text', text: '🔴 删除事件不可恢复，共同经历人也会看不到这条记录。请确认后传 confirm=true。' }] }
+      return { content: [{ type: 'text', text: '🔴 删除事件或退出共享不可恢复，请确认后传 confirm=true。' }] }
     }
     const loginErr = await requireLogin()
     if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
     const id = String(eventId || '').trim()
     if (!id) return { content: [{ type: 'text', text: '🔴 缺少 eventId' }] }
-    const result = await apiCall('删除事件失败', '/delete_event', { event_id: id })
+    const targetCareerUid = String(careerUid || '').trim()
+
+    // 先读事件：判断是否是共享事件、谁退出共享
+    const pre = await request.httpRequest('/get_event', { event_id: id })
+    const preErr = fmtError(pre)
+    if (preErr) return { content: [{ type: 'text', text: preErr }] }
+    const preData = fmtData(pre) || {}
+    const ev = preData.event_data || preData
+    const ownerUid = String(ev.of_uid || ev.of_id || '').trim()
+    const shareUids = (Array.isArray(ev.share_uids) ? ev.share_uids : [])
+      .map((uid) => String(uid || '').trim())
+      .filter(Boolean)
+    const participantUids = Array.from(new Set(shareUids)).filter((uid) => uid && uid !== ownerUid)
+    const quitShare = Boolean(targetCareerUid && targetCareerUid !== ownerUid)
+
+    if (quitShare && !participantUids.includes(targetCareerUid)) {
+      return { content: [{ type: 'text', text: '🔴 该用户不是这条事件的共同经历人，不能退出共享。' }] }
+    }
+
+    const profiles = await fetchProfiles([ownerUid, targetCareerUid, ...participantUids].filter(Boolean))
+    const nameOf = (uid) => (profiles.get(String(uid)) || {}).nickname || String(uid)
+
+    const body = { event_id: id }
+    if (targetCareerUid) body.career_uid = targetCareerUid
+    const result = await apiCall(quitShare ? '退出共同经历失败' : '删除事件失败', '/delete_event', body)
     if (!result.ok) return { content: [{ type: 'text', text: result.text }] }
-    return { content: [{ type: 'text', text: '✅ 事件已删除。' }] }
+
+    if (quitShare) {
+      return { content: [{ type: 'text', text: `✅ 已让 ${nameOf(targetCareerUid)} 退出共同经历，原事件保留。` }] }
+    }
+    const suffix = participantUids.length
+      ? `（同时影响 ${participantUids.length} 位共同经历人：${participantUids.map(nameOf).join('、')}）`
+      : ''
+    return { content: [{ type: 'text', text: `✅ 事件已删除${suffix}。` }] }
   }
 )
 
@@ -5581,7 +5709,7 @@ server.tool(
   }
 )
 
-// ─── 64. qingshi_org_discover ────────────────────────────────────
+// ─── 65. qingshi_org_discover ────────────────────────────────────
 server.tool(
   'qingshi_org_discover',
   '发现组织：搜索、看收藏、收藏/取消收藏、看组织详情。使用场景：用户要找组织、看某个组织资料或收藏组织时调用。搜索/详情一次会话内不要反复调用；收藏切换是幂等偏好的，不要连续切换。',
@@ -5650,7 +5778,7 @@ server.tool(
 const IMPORT_V3_TOOLS = 12
 
 // ══════════════════════════════════════════════════════════════════
-// Phase 1-10 全部完成！共 64 个工具注册完毕
+// Phase 1-10 全部完成！共 65 个工具注册完毕
 // ══════════════════════════════════════════════════════════════════
 
 // ─── 启动 ──────────────────────────────────────────────────────────
@@ -5662,7 +5790,7 @@ async function main() {
   const transport = new StdioServerTransport()
   await server.connect(transport)
   logger(`MCP server ready: ${EVENT_TAGS.length} eventTags · API=${API_BASE}`)
-  logger(`已注册 64 个工具：`)
+  logger(`已注册 65 个工具：`)
   logger(`  Phase 1（2）：ping + event_tags`)
   logger(`  Phase 2（8）：login + me + profile + family_all + kinship + family_add + manageable_list + profile_update`)
   logger(`  Phase 3（7）：career_list + career_detail + org_career_list + org_career_detail + event_add + event_edit + open_event`)
