@@ -183,7 +183,9 @@ DSH 注意：DSH 自身有 Node 版本要求（以 `dsh --version` 或安装提�
 在对话里说「登录青史」，或让 AI 调用 `qingshi_login`：
 
 1. 插件在 `127.0.0.1` 启动本地登录页并自动打开浏览器
-2. 输入手机号 + 短信验证码
+2. 任选一种方式登录：
+   - **手机号登录**：输入手机号 + 短信验证码
+   - **扫码登录**：微信扫页面上的小程序码，在小程序「青史永存」里确认（二维码 60 秒有效，可刷新）
 3. 凭证自动保存到 `QINGSHI_HOME/auth.json`
 
 token 仍有效时会提示「无需重复登录」。
@@ -344,7 +346,7 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 ## 进阶：工具清单
 
 <details>
-<summary>共 65 个工具（点击展开）</summary>
+<summary>共 66 个工具（点击展开）</summary>
 
 ### 基础
 
@@ -352,7 +354,7 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 |---|---|
 | `qingshi_ping` | 连通性、登录状态、eventTag 数量 |
 | `qingshi_event_tags` | 25 个合法 eventTag（所有写操作必须从这里选） |
-| `qingshi_login` | 本地登录页（手机号 + 验证码） |
+| `qingshi_login` | 本地登录页（手机号验证码 / 微信扫码） |
 
 ### 身份与族谱
 
@@ -389,6 +391,7 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 | `qingshi_event_delete` | 删除事件；传 careerUid 可只让某位共同经历人退出共享 |
 | `qingshi_event_privacy_set` | 设置单条事件可见范围（all / private / selected） |
 | `qingshi_open_event` | 打开 H5 事件详情页（备用入口） |
+| `qingshi_open_page` | 打开 H5 指定页面（事件 / 消息 / 胶囊 / 组织 / 生涯 / 资料等），用于把用户带到页面自行操作 |
 
 ### 组织
 
@@ -457,7 +460,7 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 
 ```text
 qingshi-agent/
-├── server.mjs            MCP server 入口（65 个工具）
+├── server.mjs            MCP server 入口（66 个工具）
 ├── lib/
 │   ├── local-import.js   照片扫描、复制、EXIF 时间聚类、分组计划
 │   ├── exif.js           只读 EXIF 解析（拍摄时间 / GPS / 设备）

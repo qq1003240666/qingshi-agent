@@ -529,9 +529,11 @@ async function requireLogin() {
 //   成功后自动写 auth.json（workspace.setAuthStorage），无需用户手动抄 token
 server.tool(
   'qingshi_login',
-  `登录青史（手机号 + 短信验证码）。
+  `登录青史（两种方式，任选其一）。
 
-会打开一个本地登录页 http://127.0.0.1:<端口>/，用户在页面上输入手机号和验证码，
+会打开一个本地登录页 http://127.0.0.1:<端口>/：
+  · 手机号登录：输入手机号和短信验证码
+  · 扫码登录：用微信扫页面上的小程序码，在小程序里确认即可（二维码 60 秒有效，可刷新）
 登录成功后凭证自动写入本地（覆盖旧凭证），本工具返回成功。
 
 🔴 已在登录态且 token 有效时，默认直接返回"无需重复登录"。
@@ -595,6 +597,35 @@ server.tool(
           return { uid: data.uid }
         },
         isLoggedIn: async () => false,
+        // 扫码登录：与 H5 同一套接口，小程序扫码确认后这里轮询换取登录态并落盘
+        createQrTicket: async () => {
+          const r = await request.httpRequest(
+            '/login/h5_qr_create',
+            { client_platform: 'plugin' },
+            { needAccessToken: false, autoRefreshAccessToken: false },
+          )
+          if (!r || r.code !== 200) throw new Error(r?.message || '二维码生成失败')
+          return r.data || {}
+        },
+        pollQrLogin: async (ticketId) => {
+          const r = await request.httpRequest(
+            '/login/h5_qr_query',
+            { ticket_id: ticketId },
+            { needAccessToken: false, autoRefreshAccessToken: false },
+          )
+          if (!r) throw new Error('查询扫码状态失败')
+          if (r.code === 400 || r.code === 404) {
+            const err = new Error(r.message || '二维码已失效，请刷新重试')
+            err.code = r.code
+            throw err
+          }
+          if (r.code !== 200) throw new Error(r.message || '查询扫码状态失败')
+          const data = r.data || {}
+          if (String(data.status || '') !== 'confirmed') return { status: 'pending' }
+          if (!data.access_token) throw new Error('后端没有返回 access_token')
+          await workspace.setAuthStorage(data)
+          return { status: 'confirmed', uid: data.uid }
+        },
         logger,
         timeoutMs: 5 * 60 * 1000,
       })
@@ -2337,6 +2368,91 @@ server.tool(
   }
 )
 
+// ─── H5 页面路由表 ───────────────────────────────────────────────
+// H5 是 uni-app 的 hash 路由：${H5_BASE}/#/pages/...
+// 路径与参数对齐 核心代码/pages.json 及各页面 onLoad 实际读取的字段。
+const H5_PAGE_SPECS = {
+  career: { label: '生涯', path: '/pages/career/career' },
+  familytree: { label: '族谱', path: '/pages/familytree/familytree' },
+  discover: { label: '发现', path: '/pages/discover/discover' },
+  profile: { label: '个人中心', path: '/pages/profile/profile' },
+  ai: { label: 'AI 助手', path: '/pages/ai/ai' },
+  eventDetail: {
+    label: '事件详情',
+    path: '/pages/career/sub/eventDetail',
+    required: ['eventId'],
+    build: (p) => (p.orgId
+      ? `event_id=${encodeURIComponent(p.eventId)}&org_id=${encodeURIComponent(p.orgId)}&type=organization`
+      : `event_id=${encodeURIComponent(p.eventId)}${p.targetUid ? `&uid=${encodeURIComponent(p.targetUid)}` : ''}`),
+  },
+  eventEdit: {
+    label: '编辑或新增事件',
+    path: '/pages/career/sub/eventEdit',
+    build: (p) => {
+      const parts = []
+      if (p.eventId) parts.push(`event_id=${encodeURIComponent(p.eventId)}`)
+      if (p.targetUid) parts.push(`uid=${encodeURIComponent(p.targetUid)}`)
+      return parts.join('&')
+    },
+  },
+  messageList: { label: '消息中心', path: '/pages/message/message' },
+  messageDetail: {
+    label: '消息详情',
+    path: '/pages/message/messageDetail',
+    required: ['messageId'],
+    build: (p) => `message_id=${encodeURIComponent(p.messageId)}`,
+  },
+  timeCapsuleList: { label: '我的胶囊', path: '/pages/discover/timeCapsule/list' },
+  timeCapsuleDetail: {
+    label: '胶囊详情',
+    path: '/pages/discover/timeCapsule/detail',
+    required: ['capsuleId'],
+    build: (p) => `capsule_id=${encodeURIComponent(p.capsuleId)}`,
+  },
+  orgList: { label: '组织列表', path: '/pages/discover/organization/list' },
+  orgTree: {
+    label: '组织关系树',
+    path: '/pages/discover/organization/orgtree/orgtree',
+    required: ['orgId'],
+    build: (p) => `org_id=${encodeURIComponent(p.orgId)}`,
+  },
+  orgCareer: {
+    label: '组织生涯',
+    path: '/pages/career/sub/careerDetail',
+    required: ['orgId'],
+    build: (p) => `org_id=${encodeURIComponent(p.orgId)}&type=organization`,
+  },
+  userCareer: {
+    label: '某人的生涯',
+    path: '/pages/career/sub/careerDetail',
+    required: ['targetUid'],
+    build: (p) => `uid=${encodeURIComponent(p.targetUid)}`,
+  },
+  shareView: {
+    label: '共享生涯',
+    path: '/pages/career/shareView',
+    required: ['shareId'],
+    build: (p) => `share_id=${encodeURIComponent(p.shareId)}`,
+  },
+  viewUserinfo: {
+    label: '个人资料',
+    path: '/pages/profile/sub/viewUserinfo/viewUserinfo',
+    build: (p) => (p.targetUid ? `uid=${encodeURIComponent(p.targetUid)}` : ''),
+  },
+}
+
+const H5_PAGE_KEYS = Object.keys(H5_PAGE_SPECS)
+
+// 按页面名与参数拼出 H5 地址；缺必填参数时返回错误文案，避免跳到页面后报错返回。
+function buildH5PageUrl(page, params = {}) {
+  const spec = H5_PAGE_SPECS[page]
+  if (!spec) return { error: `未知页面：${page}` }
+  const missing = (spec.required || []).filter((key) => !String(params[key] || '').trim())
+  if (missing.length) return { error: `打开「${spec.label}」需要参数：${missing.join('、')}` }
+  const query = spec.build ? spec.build(params) : ''
+  return { url: `${H5_BASE}/#${spec.path}${query ? `?${query}` : ''}`, label: spec.label }
+}
+
 // ─── 15. qingshi_open_event ──────────────────────────────────────
 // 🔴 已移除 qingshi_event_delete（2026-12-01 生产事故后）：MCP 不再提供任何删除生涯的入口。
 //   删除唯一路径：打开青史 H5 事件详情页，由用户手动删除。
@@ -2363,13 +2479,9 @@ server.tool(
     if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
 
     const myUid = await request.getCurrentUid()
-    const base = H5_BASE
-    let url
-    if (orgId) {
-      url = `${base}/#/pages/career/sub/eventDetail?event_id=${encodeURIComponent(eventId)}&org_id=${encodeURIComponent(orgId)}&type=organization`
-    } else {
-      url = `${base}/#/pages/career/sub/eventDetail?event_id=${encodeURIComponent(eventId)}&uid=${encodeURIComponent(targetUid || myUid)}`
-    }
+    const built = buildH5PageUrl('eventDetail', { eventId, targetUid: targetUid || myUid, orgId })
+    if (built.error) return { content: [{ type: 'text', text: `⚠️ ${built.error}` }] }
+    const url = built.url
 
     try {
       await openInWindow(url)
@@ -2382,6 +2494,58 @@ server.tool(
       `  ${url}`,
       '',
       '请在页面上自行确认后删除/编辑。MCP 侧不会执行删除。',
+    ].join('\n') }] }
+  }
+)
+
+// ─── 15.1 qingshi_open_page ──────────────────────────────────────
+server.tool(
+  'qingshi_open_page',
+  `打开青史 H5 的具体页面（系统默认浏览器），把用户带到对应界面查看或自行操作。
+
+页面（page）与所需参数：
+  career / familytree / discover / profile / ai  → 底部 Tab 页，无需参数
+  eventDetail      → 需 eventId，可选 targetUid / orgId
+  eventEdit        → 可选 eventId（传了是编辑，不传是新增）、targetUid
+  messageList      → 无需参数
+  messageDetail    → 需 messageId
+  timeCapsuleList  → 无需参数
+  timeCapsuleDetail→ 需 capsuleId
+  orgList          → 无需参数
+  orgTree          → 需 orgId
+  orgCareer        → 需 orgId
+  userCareer       → 需 targetUid
+  shareView        → 需 shareId
+  viewUserinfo     → 可选 targetUid
+
+⚠️ 参数里的 ID 必须先用查询工具拿到真实值，不要凭空编造；缺必填参数会直接报错。`,
+  {
+    page: z.enum(H5_PAGE_KEYS).describe('要打开的页面'),
+    eventId: z.string().optional().describe('事件 id（eventDetail 必填 / eventEdit 可选）'),
+    targetUid: z.string().optional().describe('目标用户 uid'),
+    orgId: z.string().optional().describe('组织 org_id'),
+    messageId: z.string().optional().describe('消息 id'),
+    capsuleId: z.string().optional().describe('时光胶囊 id'),
+    shareId: z.string().optional().describe('生涯分享 id'),
+  },
+  async ({ page, eventId, targetUid, orgId, messageId, capsuleId, shareId }) => {
+    const loginErr = await requireLogin()
+    if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
+
+    const built = buildH5PageUrl(page, { eventId, targetUid, orgId, messageId, capsuleId, shareId })
+    if (built.error) return { content: [{ type: 'text', text: `⚠️ ${built.error}` }] }
+
+    try {
+      await openInWindow(built.url)
+    } catch (e) {
+      return { content: [{ type: 'text', text: `⚠️ 打开浏览器失败：${e.message}\n请手动访问：${built.url}` }] }
+    }
+
+    return { content: [{ type: 'text', text: [
+      `🌐 已在系统浏览器打开「${built.label}」。`,
+      `  ${built.url}`,
+      '',
+      '如果浏览器没有自动打开，可以直接复制上面的链接访问。',
     ].join('\n') }] }
   }
 )
