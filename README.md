@@ -245,7 +245,7 @@ qingshi_import_commit              上传并写入（需确认）
 ```
 
 时间规则：只信 **EXIF 拍摄时间**；按 **48 小时** 聚类；无 EXIF 的照片单独列出让你确认日期；
-跨多天自动标为「阶段事件」。HEIC / HEIF 不支持，请先导出 JPG。
+跨多天自动标为「阶段事件」。HEIC / HEIF 会自动转成 JPG 副本再导入（Windows 需装「HEIF 图像扩展」，macOS 自带）；转换不了的会跳过并说明原因。
 
 ### 场景三：写一颗时光胶囊
 
@@ -317,7 +317,7 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 1. **只在你授权范围内流转**：读写的是你青史账号里有权限的数据，代管他人前先查权限。
 2. **凭证只留在本地**：token 保存在 `QINGSHI_HOME/auth.json`，不会出现在对话里。
 3. **预览页只在本地**：只绑 `127.0.0.1`，端口随机，URL 带一次性密钥，闲置 30 分钟自动关闭。
-4. **照片只读**：导入时复制到临时目录，原文件不改名、不移动、不删除，任务结束清理临时区。
+4. **照片只读**：导入时把照片复制成副本放在系统临时目录（`<TEMP>/qingshi-import/<session_id>/`），原文件不改名、不移动、不删除；提交成功或取消后立即删除副本，只有失败的任务为了重试才保留，且启动时清理超过 24 小时的残留。
 5. **写入必须确认**：导入、发胶囊、审批等写操作都需要明确的 `confirm=true`。
 6. **删除必须确认**：`qingshi_event_delete` 删除事件不可恢复；共享事件传 `careerUid` 只让某位共同经历人退出共享，不删除原事件。
 7. **不为闲聊拉隐私**：提到人名不等于要查数据，只有问题确实需要时才拉取资料或生涯。
@@ -333,7 +333,7 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 | 预览页没有自动弹出 | 工具会返回本地预览 URL，手动打开 |
 | 预览页样式没更新 | 预览页跑在 MCP 进程里，改完代码需重启 MCP 客户端 |
 | commit 被拒「未确认」 | 需要明确同意后传 `confirm=true` |
-| 扫描时提示跳过 HEIC | 苹果原图不支持，请先导出 JPG |
+| 扫描时提示跳过 HEIC | 这台机器没有 HEIC 解码器（Windows 装「HEIF 图像扩展」，macOS 自带 sips），或先手动导出 JPG |
 | 照片没有拍摄时间 | 文件里没有 EXIF，需要你确认日期 |
 | 手机照片下载失败 | 临时区会保留，稍后重试 `qingshi_import_phone_pull` |
 | 好友工具没出现 | 新版本需要重启 MCP 客户端才会加载 |
@@ -366,10 +366,10 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 | `qingshi_profile_update` | 改资料（改别人前必须确认 manage 权限） |
 | `qingshi_family_all` | 完整族谱（父母辈 + 子女辈，返回纯 uid） |
 | `qingshi_kinship` | 称谓找人 / 两个 uid 推关系 |
-| `qingshi_family_add` | 加家庭成员（二维码 / uid / 虚拟用户，审批制） |
+| `qingshi_family_add` | 加家庭成员（二维码 / uid / 虚拟用户；需确认，默认只发邀请不自动审批） |
 | `qingshi_manageable_list` | 能管理的所有人（正式 + 虚拟） |
 | `qingshi_manageable_user_detail` | 虚拟用户详情与关联（判断为什么删不掉） |
-| `qingshi_family_settings` | 家庭隐私查看/修改、接受家庭邀请、设置主要子家庭 |
+| `qingshi_family_settings` | 家庭隐私查看/修改、接受家庭邀请、设置主要子家庭（写操作需确认） |
 
 ### 生涯
 
@@ -384,7 +384,7 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 | `qingshi_event_invite` | 邀请共同经历人（对方同意后进入对方生涯，需确认） |
 | `qingshi_share_list` | 查已有生涯分享，拿 share_id |
 | `qingshi_share_create` | 把若干事件打包成分享（先确认标题和范围） |
-| `qingshi_share_manage` | 修改 / 删除 / 设为默认分享（删除和设默认需确认） |
+| `qingshi_share_manage` | 修改 / 删除 / 设为或取消默认分享（都需确认） |
 | `qingshi_event_comments` | 查事件评论；传 rootCommentId 展开回复 |
 | `qingshi_event_comment_add` | 发表评论 / 回复（1-500 字，有每日上限） |
 | `qingshi_event_comment_delete` | 删除评论（需确认，顶层评论级联删回复） |
@@ -401,10 +401,10 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 | `qingshi_org_list` | 我的组织列表 |
 | `qingshi_org_tree` | 组织树（嵌套节点） |
 | `qingshi_org_branch` | 某成员的上 / 下 / 同级分支 |
-| `qingshi_org_add_member` | 加成员（anchor_uid + direction） |
+| `qingshi_org_add_member` | 加成员（anchor_uid + direction；需确认，默认只发邀请不自动审批） |
 | `qingshi_org_remove_member` | 移除成员（审批制） |
 | `qingshi_org_invite_qr` | 组织邀请二维码 |
-| `qingshi_org_discover` | 搜索组织、收藏列表、收藏/取消收藏、组织详情 |
+| `qingshi_org_discover` | 搜索组织、收藏列表、收藏/取消收藏（切换需确认）、组织详情 |
 
 ### 图片录入
 
@@ -439,7 +439,7 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 |---|---|
 | `qingshi_message_list` | 全部 / 接收 / 发送 / 系统通知，支持只看未读、分页，标出「待我审批」 |
 | `qingshi_message_unread_count` | 未读消息总数 + 最近几条未读 |
-| `qingshi_message_detail` | 消息详情：业务内容、审批组进度、当前用户能否审批（默认标记已读） |
+| `qingshi_message_detail` | 消息详情：业务内容、审批组进度、当前用户能否审批（默认只读，不标已读；传 `markRead=true` 才标） |
 | `qingshi_message_approve` | 同意 / 拒绝审批（需确认；系统通知不可审批） |
 
 ### 好友与找人
@@ -450,7 +450,7 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 | `qingshi_search_user` | 按 18 位 UID / 11 位手机号精确找人，返回是否好友、能否管理、是否开放默认生涯 |
 | `qingshi_friend_add` | 加好友 / 收藏，已关注则更新分组和备注（不通知对方） |
 | `qingshi_friend_remove` | 取消关注（需确认，不通知对方） |
-| `qingshi_friend_group` | 新建 / 重命名 / 删除好友分组 |
+| `qingshi_friend_group` | 新建 / 重命名 / 删除好友分组（都需确认） |
 
 找人顺序：`qingshi_manageable_list`（家人/虚拟用户）→ `qingshi_friend_list`（好友）→
 `qingshi_search_user`（手机号/UID）。好友开放默认生涯后，可直接用 `qingshi_career_list` 分析。
@@ -483,4 +483,5 @@ node --check server.mjs   # 改完代码做一次语法检查
 
 - 依赖 `@modelcontextprotocol/sdk` 与 `zod`
 - 无损压缩工具按需下载到 `QINGSHI_HOME/tools`，不写入系统目录
-- 所有本地数据都在 `QINGSHI_HOME`，里面只有 `auth.json` 一份凭证；删除该目录即可清空登录态
+- 凭证与工具都在 `QINGSHI_HOME`：凭证只有 `auth.json` 一份，删掉它即可清空登录态
+- 照片导入的中间副本和任务状态不放在 `QINGSHI_HOME`，而在系统临时目录 `<TEMP>/qingshi-import/`，成功或取消后即删

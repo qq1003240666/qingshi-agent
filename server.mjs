@@ -94,6 +94,14 @@ const server = new McpServer({
   ].join(''),
 })
 
+// 注册计数：启动日志里的工具数量按实际注册数打印，避免写死数字后再次对不上
+let registeredToolCount = 0
+const registerTool = server.tool.bind(server)
+server.tool = (...args) => {
+  registeredToolCount += 1
+  return registerTool(...args)
+}
+
 // ══════════════════════════════════════════════════════════════════
 // Phase 1：连通性 + eventTag 参考
 // ══════════════════════════════════════════════════════════════════
@@ -957,7 +965,7 @@ server.tool(
         qr_invite 时返回文本里的 Markdown 图片行请原样输出，用户才能看到二维码。
   addUserUid：uid_direct 模式必填
   tmpUserData：virtual_user 模式必填 { nickname, gender(1男/2女), birthday }
-  autoApprove（默认 true）：发送后自动同意审批`,
+  autoApprove（默认 false）：false=只发邀请，等审批人在消息中心同意；true=发出后立刻自动同意`,
   {
     targetUid: z.string().describe('给谁添加（家庭归属人 uid）'),
     relation: z.string().describe('spouse_female/spouse_male/father/mother/child/sibling'),
@@ -968,7 +976,7 @@ server.tool(
       gender: z.number().optional(),
       birthday: z.string().optional(),
     }).optional().describe('virtual_user 模式：{ nickname, gender(1男/2女), birthday }'),
-    autoApprove: z.boolean().optional().describe('发送后自动同意审批，默认 true'),
+    autoApprove: z.boolean().optional().describe('默认 false：只发邀请，等审批人同意；只有用户明确要求「立刻生效」时才传 true'),
     confirm: z.boolean().optional().describe('用户明确同意后传 true；不传=只预览不写入'),
   },
   async ({ targetUid, relation, mode, addUserUid, tmpUserData, autoApprove, confirm }) => {
@@ -976,7 +984,7 @@ server.tool(
       const member = addUserUid
         ? `已注册用户 ${addUserUid}`
         : (tmpUserData?.nickname ? `虚拟用户 ${tmpUserData.nickname}（${tmpUserData.gender === 2 ? '女' : '男'}，${tmpUserData.birthday || '生日未填'}）` : '未指定')
-      return { content: [{ type: 'text', text: `📝 即将添加家庭成员：\n· 加到：${targetUid} 的族谱\n· 位置：${relation}\n· 模式：${mode}\n· 新成员：${member}\n· 发送后自动审批：${autoApprove === false ? '否' : '是'}\n\n确认无误请再次调用并传 confirm=true。` }] }
+      return { content: [{ type: 'text', text: `📝 即将添加家庭成员：\n· 加到：${targetUid} 的族谱\n· 位置：${relation}\n· 模式：${mode}\n· 新成员：${member}\n· 发送后立刻自动审批：${autoApprove === true ? '是' : '否（等审批人同意）'}\n\n确认无误请再次调用并传 confirm=true。` }] }
     }
     const loginErr = await requireLogin()
     if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
@@ -1158,8 +1166,8 @@ server.tool(
       `  关系：${positionLabel}`,
     ]
 
-    // 第 2 步：自动审批
-    const shouldApprove = autoApprove !== false
+    // 第 2 步：自动审批（默认不自动同意，避免替用户做不可撤回的决定）
+    const shouldApprove = autoApprove === true
     if (shouldApprove && messageId) {
       const actRes = await request.httpRequest('/message/message_action', {
         message_id: messageId,
@@ -2863,7 +2871,7 @@ server.tool(
       gender: z.number().optional(),
       birthday: z.string().optional(),
     }).optional().describe('虚拟用户资料'),
-    autoApprove: z.boolean().optional().describe('默认 true'),
+    autoApprove: z.boolean().optional().describe('默认 false：只发邀请，等审批人同意；只有用户明确要求「立刻生效」时才传 true'),
     confirm: z.boolean().optional().describe('用户明确同意后传 true；不传=只预览不写入'),
   },
   async ({ orgId, anchorUid, position, addUserUid, tmpUserData, autoApprove, confirm }) => {
@@ -2872,7 +2880,7 @@ server.tool(
         ? `已注册用户 ${addUserUid}`
         : (tmpUserData?.nickname ? `虚拟用户 ${tmpUserData.nickname}` : '未指定')
       const where = { superior: '上级', sibling: '同级', subordinate: '下级' }[position] || position
-      return { content: [{ type: 'text', text: `📝 即将向组织添加成员：\n· 组织：${orgId}\n· 新成员：${member}\n· 位置：${anchorUid} 的${where}\n· 发送后自动审批：${autoApprove === false ? '否' : '是'}\n\n确认无误请再次调用并传 confirm=true。` }] }
+      return { content: [{ type: 'text', text: `📝 即将向组织添加成员：\n· 组织：${orgId}\n· 新成员：${member}\n· 位置：${anchorUid} 的${where}\n· 发送后立刻自动审批：${autoApprove === true ? '是' : '否（等审批人同意）'}\n\n确认无误请再次调用并传 confirm=true。` }] }
     }
     const loginErr = await requireLogin()
     if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
@@ -2942,8 +2950,8 @@ server.tool(
       `  新成员：${memberLabel}`,
     ]
 
-    // 第 2 步：自动审批
-    if (autoApprove !== false && messageId) {
+    // 第 2 步：自动审批（默认不自动同意，避免替用户做不可撤回的决定）
+    if (autoApprove === true && messageId) {
       const actRes = await request.httpRequest('/message/message_action', {
         message_id: messageId,
         action: 'approved',
@@ -3282,7 +3290,8 @@ server.tool(
    ⚠️ 不传 targetUid 会默认记到当前登录人自己名下。
    ⚠️ 提交前必须让用户再确认一次「记到谁」，写错人不会自动回滚。
 
-🔴 HEIC/HEIF（苹果原图格式）不支持：扫描时会跳过并提示用户先导出为 JPG。
+🔴 HEIC/HEIF（苹果原图格式）会自动转成 JPG 副本再进入后续流程；
+   系统没有 HEIC 解码器时（Windows 需装「HEIF 图像扩展」）会跳过这几张并给出原因。
 
 🔴 时间只认 EXIF 拍摄时间：文件名、文件修改时间一律不作为时间依据。
    没有 EXIF 的照片会单独列为「时间待确认」，不要猜日期，必须问用户。
@@ -3362,7 +3371,7 @@ server.tool(
         '📭 这个目录里没有找到可处理的图片。',
         `  目录：${path}`,
         result.skipped.length ? `  跳过：${result.skipped.slice(0, 5).join('；')}` : '',
-        '  支持：jpg/jpeg/png/webp/gif/bmp（HEIC/HEIF 不支持，请先导出为 JPG）。',
+        '  支持：jpg/jpeg/png/webp/gif/bmp，以及 HEIC/HEIF（自动转 JPG，需要系统有解码器）。',
       ].filter(Boolean).join('\n') }] }
     }
 
@@ -3844,10 +3853,15 @@ server.tool(
   },
   async ({ sessionId, removeBackend }) => {
     const { id, state } = await resolveImportState(sessionId)
-    stopPreviewServer(id)
     if (!state) {
+      stopPreviewServer(id)
       return { content: [{ type: 'text', text: `没有找到可取消的导入任务${id ? `：${id}` : ''}` }] }
     }
+    // 正在写入时不能取消：上传和 add_event 交错执行，中断会留下半条记录。
+    if (state.status === 'committing') {
+      return { content: [{ type: 'text', text: '🔴 这个任务正在写入中，不能中途取消。等 qingshi_import_commit 跑完后再处理。' }] }
+    }
+    stopPreviewServer(id)
     // 🔴 只有手机任务才有 OSS staging（prefix 非空）。
     //    电脑目录任务的 prefix 是空串，调 /import/cancel 会把整个 staging 桶都清掉。
     if (removeBackend !== false && state.source === 'phone') {
@@ -3873,7 +3887,8 @@ server.tool(
    必须先调 qingshi_manageable_list（或 qingshi_family_all）找到对方 uid，
    确认可管理后传 targetUid；不传会默认记到当前登录人自己名下。
 
-🔴 HEIC/HEIF（苹果原图格式）不支持，手机上传页会直接拒绝；请先导出为 JPG。
+🔴 HEIC/HEIF（苹果原图格式）在下载后会自动转成 JPG 副本，和电脑目录流程一致；
+   系统没有 HEIC 解码器时会跳过这几张并说明原因。
 
 参数：
   targetUid（可选）：照片归属人，默认自己`,
@@ -4011,11 +4026,6 @@ server.tool(
     for (let i = 0; i < files.length; i += 1) {
       const file = files[i]
       const name = String(file.file_name || `photo-${i + 1}.jpg`)
-      const ext = name.toLowerCase().split('.').pop()
-      if (ext === 'heic' || ext === 'heif') {
-        failed.push(`${name}：HEIC/HEIF 不支持，请手机导出为 JPG 后重新上传`)
-        continue
-      }
       try {
         if (!file.url) throw new Error('没有下载地址')
         const response = await fetch(file.url)
@@ -4887,12 +4897,12 @@ server.tool(
 // ─── 46. qingshi_message_detail ───────────────────────────────────
 server.tool(
   'qingshi_message_detail',
-  '查看单条消息详情：类型、发送人、业务内容（人话翻译）、审批组状态，以及当前用户是否可以审批。默认会同时标记已读（与小程序行为一致）。',
+  '查看单条消息详情：类型、发送人、业务内容（人话翻译）、审批组状态，以及当前用户是否可以审批。默认只读，不会改已读状态；用户明确要求「标记已读」时才传 markRead=true。',
   {
     messageId: z.string().describe('消息 ID（从 qingshi_message_list 获取）'),
-    markRead: z.boolean().optional().describe('是否同时标记已读，默认 true'),
+    markRead: z.boolean().optional().describe('是否同时标记已读，默认 false（不改已读状态）'),
   },
-  async ({ messageId, markRead = true }) => {
+  async ({ messageId, markRead = false }) => {
     const loginErr = await requireLogin()
     if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
     const currentUid = await request.getCurrentUid()
@@ -5493,7 +5503,7 @@ server.tool(
     action: z.enum(['create', 'rename', 'remove']).describe('create=新建，rename=重命名，remove=删除（组内好友移入默认分组）'),
     groupId: z.string().optional().describe('rename / remove 时必填'),
     name: z.string().optional().describe('分组名，1-12 字；create / rename 时必填'),
-    confirm: z.boolean().optional().describe('remove 时必须为 true'),
+    confirm: z.boolean().optional().describe('create / rename / remove 都必须为 true；不传=只预览不写入'),
   },
   async ({ action, groupId, name = '', confirm }) => {
     if (!FOLLOW_ACTIONS.has(action)) return { content: [{ type: 'text', text: '🔴 不支持的 action' }] }
@@ -5508,6 +5518,10 @@ server.tool(
     }
     if (action === 'remove' && confirm !== true) {
       return { content: [{ type: 'text', text: '🔴 删除分组会把组内好友移入默认分组。请确认后传 confirm=true。' }] }
+    }
+    if ((action === 'create' || action === 'rename') && confirm !== true) {
+      const what = action === 'create' ? `新建分组「${safeName}」` : `把分组 ${groupId} 重命名为「${safeName}」`
+      return { content: [{ type: 'text', text: `📝 即将${what}。\n\n确认无误请再次调用并传 confirm=true。` }] }
     }
 
     const path = action === 'create'
@@ -5625,7 +5639,7 @@ server.tool(
     eventIds: z.array(z.string()).optional().describe('update 时可选，替换事件列表'),
     hideAge: z.boolean().optional().describe('update 时可选'),
     timeRange: z.any().optional().describe('update 时可选'),
-    confirm: z.boolean().optional().describe('delete / set_default 时必须为 true'),
+    confirm: z.boolean().optional().describe('所有 action 都必须为 true；不传=只预览不写入'),
   },
   async ({ shareId, action, title, eventIds, hideAge, timeRange, confirm }) => {
     const loginErr = await requireLogin()
@@ -5637,6 +5651,19 @@ server.tool(
     }
     if (action === 'set_default' && confirm !== true) {
       return { content: [{ type: 'text', text: '🔴 设为默认分享后，陌生人或好友搜索到你会看到这条分享。请确认后传 confirm=true。' }] }
+    }
+    if (action === 'update' && confirm !== true) {
+      const changes = [
+        title !== undefined ? `标题 → ${title || '（空）'}` : '',
+        eventIds !== undefined ? `事件列表 → ${eventIds.length} 条` : '',
+        hideAge !== undefined ? `隐藏年龄 → ${hideAge ? '是' : '否'}` : '',
+        timeRange !== undefined ? '时间范围 → 已指定' : '',
+      ].filter(Boolean)
+      if (!changes.length) return { content: [{ type: 'text', text: '🔴 没有要修改的字段。' }] }
+      return { content: [{ type: 'text', text: `📝 即将修改这条分享（链接不会变，看到的人会立刻看到新内容）：\n${changes.map((row) => `· ${row}`).join('\n')}\n\n确认无误请再次调用并传 confirm=true。` }] }
+    }
+    if (action === 'unset_default' && confirm !== true) {
+      return { content: [{ type: 'text', text: '📝 即将取消这条分享的默认状态（取消后别人搜到你可能看不到任何分享）。\n\n确认无误请再次调用并传 confirm=true。' }] }
     }
 
     let path = ''
@@ -5905,7 +5932,7 @@ server.tool(
     privacySetting: z.string().optional().describe('set_privacy 时必填，取值以后端支持为准'),
     recordId: z.string().optional().describe('accept_invite 时必填：邀请记录 ID'),
     familyId: z.string().optional().describe('set_primary 时必填：family_id'),
-    confirm: z.boolean().optional().describe('accept_invite 时必须为 true'),
+    confirm: z.boolean().optional().describe('set_privacy / accept_invite / set_primary 时必须为 true；不传=只预览不写入'),
   },
   async ({ action, uid, privacySetting, recordId, familyId, confirm }) => {
     const loginErr = await requireLogin()
@@ -5922,6 +5949,9 @@ server.tool(
       label = '查询家庭隐私失败'
     } else if (action === 'set_privacy') {
       if (!privacySetting) return { content: [{ type: 'text', text: '🔴 缺少 privacySetting' }] }
+      if (confirm !== true) {
+        return { content: [{ type: 'text', text: `📝 即将修改家庭隐私设置：\n· 用户：${targetUid}\n· 新设置：${privacySetting}\n\n这会影响谁能看到族谱，确认无误请再次调用并传 confirm=true。` }] }
+      }
       path = '/family_tree/edit_user_family_privacy_setting'
       body = { uid: targetUid, privacy_setting: privacySetting }
       label = '修改家庭隐私失败'
@@ -5933,6 +5963,9 @@ server.tool(
       label = '接受邀请失败'
     } else {
       if (!familyId) return { content: [{ type: 'text', text: '🔴 缺少 familyId' }] }
+      if (confirm !== true) {
+        return { content: [{ type: 'text', text: `📝 即将把「${familyId}」设为 ${targetUid} 的主要子家庭。\n\n确认无误请再次调用并传 confirm=true。` }] }
+      }
       path = '/family_tree/set_primary_child_family'
       body = { uid: targetUid, family_id: familyId }
       label = '设置主要家庭失败'
@@ -5958,13 +5991,14 @@ server.tool(
 // ─── 65. qingshi_org_discover ────────────────────────────────────
 server.tool(
   'qingshi_org_discover',
-  '发现组织：搜索、看收藏、收藏/取消收藏、看组织详情。使用场景：用户要找组织、看某个组织资料或收藏组织时调用。搜索/详情一次会话内不要反复调用；收藏切换是幂等偏好的，不要连续切换。',
+  '发现组织：搜索、看收藏、收藏/取消收藏、看组织详情。使用场景：用户要找组织、看某个组织资料或收藏组织时调用。搜索/详情一次会话内不要反复调用；收藏是切换语义（再调一次会取消），确认后只能调一次。',
   {
     action: z.enum(['search', 'favorites', 'toggle_favorite', 'detail']).describe('要执行的操作'),
     keyword: z.string().optional().describe('search 时的关键词'),
     orgId: z.string().optional().describe('detail / toggle_favorite 时必填'),
+    confirm: z.boolean().optional().describe('toggle_favorite 时必须为 true；不传=只预览不写入'),
   },
-  async ({ action, keyword = '', orgId }) => {
+  async ({ action, keyword = '', orgId, confirm }) => {
     const loginErr = await requireLogin()
     if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
     let path = ''
@@ -5980,6 +6014,9 @@ server.tool(
       label = '查询收藏组织失败'
     } else if (action === 'toggle_favorite') {
       if (!orgId) return { content: [{ type: 'text', text: '🔴 缺少 orgId' }] }
+      if (confirm !== true) {
+        return { content: [{ type: 'text', text: `📝 即将切换组织 ${orgId} 的收藏状态（已收藏会取消，未收藏会加上）。\n\n确认无误请再次调用并传 confirm=true。` }] }
+      }
       path = '/organization/toggle_org_favorite'
       body = { org_id: orgId }
       label = '切换组织收藏失败'
@@ -6024,7 +6061,7 @@ server.tool(
 const IMPORT_V3_TOOLS = 12
 
 // ══════════════════════════════════════════════════════════════════
-// Phase 1-10 全部完成！共 65 个工具注册完毕
+// 全部工具注册完毕（数量由启动日志按实际注册数打印）
 // ══════════════════════════════════════════════════════════════════
 
 // ─── 启动 ──────────────────────────────────────────────────────────
@@ -6036,18 +6073,7 @@ async function main() {
   const transport = new StdioServerTransport()
   await server.connect(transport)
   logger(`MCP server ready: ${EVENT_TAGS.length} eventTags · API=${API_BASE}`)
-  logger(`已注册 65 个工具：`)
-  logger(`  Phase 1（2）：ping + event_tags`)
-  logger(`  Phase 2（8）：login + me + profile + family_all + kinship + family_add + manageable_list + profile_update`)
-  logger(`  Phase 3（7）：career_list + career_detail + org_career_list + org_career_detail + event_add + event_edit + open_event`)
-  logger(`  ⛔ 已禁用：event_delete（删除只能由用户在 H5 页面手动操作）`)
-  logger(`  Phase 4（6）：org_list + org_tree + org_branch + org_add_member + org_remove_member + org_invite_qr`)
-  logger(`  Phase 5（12）：import_local_start + import_tools_check + import_optimize + import_classify + import_status + import_commit + import_cancel + import_phone_start + import_phone_pull + import_places + import_view_images + import_existing_events`)
-  logger(`  Phase 6（5）：time_capsule_list + time_capsule_detail + time_capsule_create + time_capsule_mark_read + time_capsule_delete`)
-  logger(`  Phase 7（4）：message_list + message_unread_count + message_detail + message_approve`)
-  logger(`  Phase 8（2）：friend_list + search_user`)
-  logger(`  Phase 9（1）：event_invite`)
-  logger(`  Phase 10（14）：friend_add + friend_remove + friend_group + share_list + share_create + share_manage + event_comments + event_comment_add + event_comment_delete + event_like + event_delete + event_privacy_set + family_settings + org_discover`)
+  logger(`已注册 ${registeredToolCount} 个工具（其中图片录入 ${IMPORT_V3_TOOLS} 个）`)
 }
 
 main().catch((err) => {
