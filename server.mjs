@@ -14,6 +14,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { tmpdir } from 'node:os'
@@ -50,7 +51,14 @@ import { createUploader } from './lib/upload.js'
 const API_BASE = process.env.QINGSHI_API_BASE || 'https://api.iyouwc.cn'
 const H5_BASE = process.env.QINGSHI_H5_BASE || 'https://qingshi.iyouwc.cn'
 const CLIENT_PLATFORM = 'plugin'
-const VERSION = '0.1.0'
+// 版本号只保留一处来源：package.json，避免运行时与包版本不一致
+const VERSION = (() => {
+  try {
+    return JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version || '0.0.0'
+  } catch {
+    return '0.0.0'
+  }
+})()
 
 // ─── 基础设施 ────────────────────────────────────────────────────
 const logger = (msg) => {
@@ -961,8 +969,15 @@ server.tool(
       birthday: z.string().optional(),
     }).optional().describe('virtual_user 模式：{ nickname, gender(1男/2女), birthday }'),
     autoApprove: z.boolean().optional().describe('发送后自动同意审批，默认 true'),
+    confirm: z.boolean().optional().describe('用户明确同意后传 true；不传=只预览不写入'),
   },
-  async ({ targetUid, relation, mode, addUserUid, tmpUserData, autoApprove }) => {
+  async ({ targetUid, relation, mode, addUserUid, tmpUserData, autoApprove, confirm }) => {
+    if (confirm !== true) {
+      const member = addUserUid
+        ? `已注册用户 ${addUserUid}`
+        : (tmpUserData?.nickname ? `虚拟用户 ${tmpUserData.nickname}（${tmpUserData.gender === 2 ? '女' : '男'}，${tmpUserData.birthday || '生日未填'}）` : '未指定')
+      return { content: [{ type: 'text', text: `📝 即将添加家庭成员：\n· 加到：${targetUid} 的族谱\n· 位置：${relation}\n· 模式：${mode}\n· 新成员：${member}\n· 发送后自动审批：${autoApprove === false ? '否' : '是'}\n\n确认无误请再次调用并传 confirm=true。` }] }
+    }
     const loginErr = await requireLogin()
     if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
 
@@ -1757,8 +1772,16 @@ server.tool(
     birthday: z.string().optional(),
     bio: z.string().optional(),
     avatar: z.string().optional(),
+    confirm: z.boolean().optional().describe('用户明确同意后传 true；不传=只预览不写入'),
   },
-  async ({ targetUid, nickname, gender, birthday, bio, avatar }) => {
+  async ({ targetUid, nickname, gender, birthday, bio, avatar, confirm }) => {
+    const fields = [
+      ['昵称', nickname], ['性别', gender], ['生日', birthday], ['简介', bio], ['头像', avatar],
+    ].filter(([, value]) => value !== undefined && value !== '')
+    if (!fields.length) return { content: [{ type: 'text', text: '🔴 没有要修改的字段。' }] }
+    if (confirm !== true) {
+      return { content: [{ type: 'text', text: `📝 即将修改${targetUid ? `用户 ${targetUid}` : '你自己'}的资料：\n${fields.map(([label, value]) => `· ${label} → ${value}`).join('\n')}\n\n确认无误请再次调用并传 confirm=true。` }] }
+    }
     const loginErr = await requireLogin()
     if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
     const currentUid = await request.getCurrentUid()
@@ -2185,12 +2208,19 @@ agent 不能自己偷偷写生涯 —— 写完草稿后让用户确认，确认
     endDate: z.string().optional().describe('结束时间（阶段事件必填）'),
     eventTag: z.string().describe('eventTag（必填，25 个里选）'),
     isStage: z.boolean().optional().describe('是否阶段事件，默认 false'),
+    confirm: z.boolean().optional().describe('用户明确同意后传 true；不传=只预览不写入'),
     location: z.object({
       name: z.string().optional(),
       address: z.string().optional(),
     }).optional().describe('地点'),
   },
-  async ({ targetUid, orgId, title, content, startDate, endDate, eventTag, isStage, location }) => {
+  async ({ targetUid, orgId, title, content, startDate, endDate, eventTag, isStage, location, confirm }) => {
+    if (confirm !== true) {
+      const who = orgId ? `组织 ${orgId}` : (targetUid ? `用户 ${targetUid}` : '你自己')
+      const range = endDate ? `${startDate} ~ ${endDate}` : startDate
+      const preview = String(content || '').replace(/\s+/g, ' ').slice(0, 60)
+      return { content: [{ type: 'text', text: `📝 即将新增事件：\n· 写入：${who}\n· 标题：${title}\n· 时间：${range}\n· 标签：${eventTag}\n· 阶段事件：${isStage ? '是' : '否'}\n· 内容：${preview}${String(content || '').length > 60 ? '…' : ''}\n\n确认无误请再次调用并传 confirm=true。` }] }
+    }
     const loginErr = await requireLogin()
     if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
     const myUid = await request.getCurrentUid()
@@ -2300,8 +2330,19 @@ server.tool(
       name: z.string().optional(),
       address: z.string().optional(),
     }).optional(),
+    confirm: z.boolean().optional().describe('用户明确同意后传 true；不传=只预览不写入'),
   },
-  async ({ eventId, title, content, startDate, endDate, eventTag, isStage, location }) => {
+  async ({ eventId, title, content, startDate, endDate, eventTag, isStage, location, confirm }) => {
+    if (confirm !== true) {
+      const fields = [
+        ['标题', title], ['内容', content && String(content).replace(/\s+/g, ' ').slice(0, 60)],
+        ['开始', startDate], ['结束', endDate], ['标签', eventTag],
+        ['阶段事件', isStage === undefined ? undefined : (isStage ? '是' : '否')],
+        ['地点', location?.name],
+      ].filter(([, value]) => value !== undefined && value !== '')
+      if (!fields.length) return { content: [{ type: 'text', text: '🔴 没有要修改的字段。' }] }
+      return { content: [{ type: 'text', text: `📝 即将修改事件 ${eventId}：\n${fields.map(([label, value]) => `· ${label} → ${value}`).join('\n')}\n\n确认无误请再次调用并传 confirm=true。` }] }
+    }
     const loginErr = await requireLogin()
     if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
 
@@ -2823,8 +2864,16 @@ server.tool(
       birthday: z.string().optional(),
     }).optional().describe('虚拟用户资料'),
     autoApprove: z.boolean().optional().describe('默认 true'),
+    confirm: z.boolean().optional().describe('用户明确同意后传 true；不传=只预览不写入'),
   },
-  async ({ orgId, anchorUid, position, addUserUid, tmpUserData, autoApprove }) => {
+  async ({ orgId, anchorUid, position, addUserUid, tmpUserData, autoApprove, confirm }) => {
+    if (confirm !== true) {
+      const member = addUserUid
+        ? `已注册用户 ${addUserUid}`
+        : (tmpUserData?.nickname ? `虚拟用户 ${tmpUserData.nickname}` : '未指定')
+      const where = { superior: '上级', sibling: '同级', subordinate: '下级' }[position] || position
+      return { content: [{ type: 'text', text: `📝 即将向组织添加成员：\n· 组织：${orgId}\n· 新成员：${member}\n· 位置：${anchorUid} 的${where}\n· 发送后自动审批：${autoApprove === false ? '否' : '是'}\n\n确认无误请再次调用并传 confirm=true。` }] }
+    }
     const loginErr = await requireLogin()
     if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
 
@@ -4033,7 +4082,10 @@ server.tool(
   'qingshi_import_places',
   `把照片 EXIF 里的 GPS 批量反查成中文地名，辅助生成标题。
 
-🔴 用免费服务（BigDataCloud），不需要 key；失败就不写地名，绝不编造。
+🔴 调用第三方服务（BigDataCloud）把坐标发出去，因此默认关闭：
+   需要用户明确同意后，让用户在环境变量里设置 QINGSHI_REVERSE_GEOCODE_ENABLE=1 再重启。
+   未开启时本工具只报告“未开启”，不会发送任何坐标。
+🔴 免费服务，不需要 key；失败就不写地名，绝不编造。
 🔴 地名只是参考：标题还要结合画面主体和日期。
 
 参数：
@@ -4579,8 +4631,12 @@ server.tool(
   '把「我收到的」某条已解锁时光胶囊标记为已读。未解锁时会被后端拒绝。',
   {
     capsuleId: z.string().describe('胶囊 ID'),
+    confirm: z.boolean().optional().describe('用户明确同意后传 true；不传=只预览不写入'),
   },
-  async ({ capsuleId }) => {
+  async ({ capsuleId, confirm }) => {
+    if (confirm !== true) {
+      return { content: [{ type: 'text', text: `📝 即将把胶囊 ${capsuleId} 标记为已读（会改变对方看到的已读状态）。\n\n确认无误请再次调用并传 confirm=true。` }] }
+    }
     const loginErr = await requireLogin()
     if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
     const id = String(capsuleId || '').trim()
@@ -5372,8 +5428,12 @@ server.tool(
     targetUid: z.string().describe('对方 uid（名字/备注先用 qingshi_friend_list 或 qingshi_kinship 解析）'),
     groupId: z.string().optional().describe('好友分组 ID，不传=默认分组'),
     remark: z.string().optional().describe('备注，最多 20 字'),
+    confirm: z.boolean().optional().describe('用户明确同意后传 true；不传=只预览不写入'),
   },
-  async ({ targetUid, groupId, remark = '' }) => {
+  async ({ targetUid, groupId, remark = '', confirm }) => {
+    if (confirm !== true) {
+      return { content: [{ type: 'text', text: `📝 即将把 ${targetUid} 加入好友（单向收藏，不会通知对方）。\n· 分组：${groupId || '默认分组'}\n· 备注：${String(remark).trim() || '无'}\n\n确认无误请再次调用并传 confirm=true。` }] }
+    }
     const loginErr = await requireLogin()
     if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
     const uid = String(targetUid || '').trim()
@@ -5513,8 +5573,14 @@ server.tool(
     targetUid: z.string().optional().describe('给可管理用户创建分享时传对方 uid'),
     ofType: z.enum(['user', 'organization']).optional().describe('分享对象类型，默认 user'),
     timeRange: z.any().optional().describe('时间范围过滤（可选，原样传给后端）'),
+    confirm: z.boolean().optional().describe('用户明确同意后传 true；不传=只预览不写入'),
   },
-  async ({ eventIds, title = '', hideAge = false, targetUid, ofType, timeRange }) => {
+  async ({ eventIds, title = '', hideAge = false, targetUid, ofType, timeRange, confirm }) => {
+    if (confirm !== true) {
+      const list = Array.isArray(eventIds) ? eventIds : []
+      if (!list.length) return { content: [{ type: 'text', text: '🔴 至少需要 1 个事件' }] }
+      return { content: [{ type: 'text', text: `📝 即将创建分享：\n· 标题：${title || '未命名分享'}\n· 事件数：${list.length}\n· 隐藏年龄：${hideAge ? '是' : '否'}\n· 对象：${ofType === 'organization' ? `组织 ${targetUid || ''}` : (targetUid ? `用户 ${targetUid}` : '你自己')}\n\n确认无误请再次调用并传 confirm=true。` }] }
+    }
     const loginErr = await requireLogin()
     if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
     if (!Array.isArray(eventIds) || !eventIds.length) {
@@ -5662,8 +5728,14 @@ server.tool(
     eventId: z.string().describe('事件 ID'),
     content: z.string().describe('评论内容，1-500 字'),
     parentCommentId: z.string().optional().describe('回复某条评论时传对方 comment_id'),
+    confirm: z.boolean().optional().describe('用户明确同意后传 true；不传=只预览不写入'),
   },
-  async ({ eventId, content, parentCommentId }) => {
+  async ({ eventId, content, parentCommentId, confirm }) => {
+    if (confirm !== true) {
+      const text = String(content || '').trim()
+      if (!text) return { content: [{ type: 'text', text: '🔴 缺少评论内容' }] }
+      return { content: [{ type: 'text', text: `📝 即将发表评论：\n· 事件：${eventId}\n· ${parentCommentId ? `回复评论：${parentCommentId}` : '顶层评论'}\n· 内容：${text.slice(0, 80)}${text.length > 80 ? '…' : ''}\n\n确认无误请再次调用并传 confirm=true。` }] }
+    }
     const loginErr = await requireLogin()
     if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
     const id = String(eventId || '').trim()
@@ -5713,8 +5785,12 @@ server.tool(
   {
     targetType: z.enum(['event', 'comment']).describe('点赞对象类型'),
     targetId: z.string().describe('事件 ID 或评论 ID'),
+    confirm: z.boolean().optional().describe('用户明确同意后传 true；不传=只预览不写入'),
   },
-  async ({ targetType, targetId }) => {
+  async ({ targetType, targetId, confirm }) => {
+    if (confirm !== true) {
+      return { content: [{ type: 'text', text: `📝 即将给${targetType === 'comment' ? '评论' : '事件'} ${targetId} 点赞（接口只累加，没有取消点赞）。\n\n确认无误请再次调用并传 confirm=true。` }] }
+    }
     const loginErr = await requireLogin()
     if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
     const id = String(targetId || '').trim()
@@ -5794,8 +5870,14 @@ server.tool(
     eventId: z.string().describe('事件 ID'),
     privacySetting: z.enum(['all', 'private', 'selected']).describe('可见范围'),
     designatedUids: z.array(z.string()).optional().describe('selected 时必填：可查看的 uid 列表'),
+    confirm: z.boolean().optional().describe('用户明确同意后传 true；不传=只预览不写入'),
   },
-  async ({ eventId, privacySetting, designatedUids = [] }) => {
+  async ({ eventId, privacySetting, designatedUids = [], confirm }) => {
+    if (confirm !== true) {
+      const label = { all: '所有人可见', private: '仅自己/可管理人', selected: '仅指定人可见' }[privacySetting] || privacySetting
+      const who = privacySetting === 'selected' ? `\n· 可见人：${designatedUids.join('、') || '（未填）'}` : ''
+      return { content: [{ type: 'text', text: `📝 即将修改事件 ${eventId} 的可见范围：\n· 设置为：${label}${who}\n\n确认无误请再次调用并传 confirm=true。` }] }
+    }
     const loginErr = await requireLogin()
     if (loginErr) return { content: [{ type: 'text', text: loginErr.error }] }
     const id = String(eventId || '').trim()

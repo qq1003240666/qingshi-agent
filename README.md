@@ -177,6 +177,7 @@ DSH 注意：DSH 自身有 Node 版本要求（以 `dsh --version` 或安装提�
 | `QINGSHI_HOME` | `~/qingshi-plugin` | 凭证与本地数据目录 |
 | `QINGSHI_API_BASE` | `https://api.iyouwc.cn` | 青史后端地址 |
 | `QINGSHI_H5_BASE` | `https://qingshi.iyouwc.cn` | H5 地址（打开事件详情用） |
+| `QINGSHI_REVERSE_GEOCODE_ENABLE` | `0` | 设为 `1` 才调用 BigDataCloud 把照片坐标反查成地名 |
 
 ### 4. 登录青史
 
@@ -234,7 +235,7 @@ AI：找到爸爸 → 复制照片到临时区 → 读 EXIF → 查同期已有�
 qingshi_import_local_start         选择电脑目录（只复制，不动原文件）
   或 qingshi_import_phone_start    生成手机上传二维码
 qingshi_import_tools_check/optimize  可选无损压缩
-qingshi_import_places              GPS 反查中文地名
+qingshi_import_places              GPS 反查中文地名（默认关闭，需设置 QINGSHI_REVERSE_GEOCODE_ENABLE=1）
 qingshi_import_existing_events     查同期事件，决定新建还是追加
 qingshi_import_classify            提交分组计划
         ↓
@@ -482,4 +483,4 @@ node --check server.mjs   # 改完代码做一次语法检查
 
 - 依赖 `@modelcontextprotocol/sdk` 与 `zod`
 - 无损压缩工具按需下载到 `QINGSHI_HOME/tools`，不写入系统目录
-- 所有本地数据都在 `QINGSHI_HOME`，删除该目录即可清空登录态与草稿
+- 所有本地数据都在 `QINGSHI_HOME`，里面只有 `auth.json` 一份凭证；删除该目录即可清空登录态
