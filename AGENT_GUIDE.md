@@ -158,7 +158,7 @@ qingshi_career_list / qingshi_career_detail 拿到 event_id
 2  qingshi_import_tools_check      可选：问用户要不要无损压缩（安装工具需用户同意）
 3  qingshi_import_optimize         可选：对副本做无损压缩（不动原图）
 4  qingshi_import_places           可选：GPS 反查地名（默认关闭，关闭时不要自己编地名）
-5  qingshi_import_view_images      可选：给能识图的模型看缩略图（首次必须取得用户同意）
+5  qingshi_import_view_images      可选：给能识图的模型看缩略图（每张首次都要取得用户同意）
 6  qingshi_import_existing_events  查这段时间已有的生涯事件，决定「新建」还是「追加」
 7  qingshi_import_classify         生成分组计划：每条事件对应哪些照片、标题、日期、标签
 8  qingshi_import_status           随时查看任务状态与预览链接
@@ -176,10 +176,13 @@ qingshi_import_phone_start → 用户手机扫码上传 → qingshi_import_phone
 **必须遵守**
 
 - 时间只认 **EXIF 拍摄时间**；没有 EXIF 的照片单独列出来**问用户日期**，不要用文件名或修改时间猜。
+  HEIC 也一样：转换只改格式，转换器没保留 EXIF 就按「时间待确认」处理。
 - 分组前先查同期已有事件；匹配到多条时**让用户选**，不要自动合并。
 - 提交前必须再确认一次「这些照片记到谁名下」——写错人不会自动回滚。
 - 提交成功后临时区自动删除；有失败会保留以便重试（重试会跳过已上传/已写入的部分）。
 - 识图只是「看画面主体」，不要把这些缩略图当成要上传的原图。
+- 识图授权按**照片**算：一次 `confirm=true` 只对本次 `itemIds` 里的那几张生效，
+  用户同意「看这 3 张」不等于同意「看整个任务的照片」。换照片、加照片都要重新问。
 
 ---
 

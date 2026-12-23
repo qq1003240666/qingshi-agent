@@ -276,14 +276,52 @@ async function checkPhotoTools() {
   else add('info', '无损压缩工具', `缺少 ${['jpegtran', 'oxipng'].filter((n) => !lossless.includes(n)).join('、')}；不影响导入，需要时工具会先问你`)
 }
 
+/**
+ * 代理地址脱敏。
+ * 代理 URL 里经常带账号密码（http://user:pass@127.0.0.1:7890），
+ * 而 doctor 的输出很可能被直接贴给别的 AI 看——所以这里只保留协议、主机、端口，
+ * 认证信息、路径、查询参数一律不输出。
+ */
+function maskProxyValue(raw) {
+  const text = String(raw || '').trim()
+  if (!text) return ''
+  const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(text)
+  let url = null
+  try {
+    url = new URL(hasScheme ? text : `http://${text}`)
+  } catch {
+    return '已设置（值无法解析，已隐藏）'
+  }
+  const parts = []
+  if (url.username || url.password) parts.push('认证信息已隐藏')
+  const extra = url.search || (url.pathname && url.pathname !== '/') ? '（路径与参数已隐藏）' : ''
+  parts.push(`${url.protocol}//${url.host}${extra}`)
+  return '已设置 · ' + parts.join(' · ')
+}
+
 function checkProxy() {
-  const keys = ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'ALL_PROXY', 'NO_PROXY']
-  const found = keys.filter((k) => String(process.env[k] || '').trim())
-  if (!found.length) {
+  // Windows 上环境变量名不区分大小写，去重后再报，免得同一条出现两次
+  const names = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY']
+  const seen = new Map()
+  for (const name of names) {
+    const value = String(process.env[name] || process.env[name.toLowerCase()] || '').trim()
+    if (value) seen.set(name, value)
+  }
+  if (!seen.size) {
     add('info', '代理环境变量', '没有设置')
     return
   }
-  add('info', '代理环境变量', found.map((k) => `${k}=${process.env[k]}`).join('  '))
+  const rows = []
+  for (const [name, value] of seen) {
+    // NO_PROXY 是一串名单，没有账号密码，但同样没必要把内网地址打出来
+    if (name === 'NO_PROXY') {
+      const count = value.split(',').map((s) => s.trim()).filter(Boolean).length
+      rows.push(`${name}: 已设置（${count} 项，值已隐藏）`)
+      continue
+    }
+    rows.push(`${name}: ${maskProxyValue(value)}`)
+  }
+  add('info', '代理环境变量', rows.join('；'))
 }
 
 // ─── 主流程 ──────────────────────────────────────────────────────

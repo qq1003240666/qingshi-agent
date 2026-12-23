@@ -122,7 +122,7 @@ export async function upsertQingshi(client, entry) {
 
   const previous = json.mcpServers.qingshi || null
   if (previous && JSON.stringify(previous) === JSON.stringify(entry)) {
-    return { action: 'unchanged', backup: '', previous }
+    return { action: 'unchanged', backup: '', previous, written: entry }
   }
 
   let backup = ''
@@ -136,20 +136,33 @@ export async function upsertQingshi(client, entry) {
   json.mcpServers.qingshi = entry
   await writeFile(client.file, `${JSON.stringify(json, null, 2)}\n`, 'utf8')
 
-  return { action: previous ? 'updated' : 'added', backup, previous }
+  return { action: previous ? 'updated' : 'added', backup, previous, written: entry }
 }
 
 /**
  * 按 manifest 回滚一份配置。
  * added → 删掉 qingshi 键；updated → 还原成安装前的值。
+ *
+ * 防呆：如果现在配置里的 qingshi 已经不是安装脚本写进去的那一份（用户在安装后手改过），
+ * 默认不动它——卸载不能把用户后来的修改冲掉。确要强制覆盖加 force。
  */
-export async function restoreQingshi(client, record) {
+export async function restoreQingshi(client, record, { force = false } = {}) {
   const state = await inspectClient(client)
   if (!state.ok) return { action: 'skipped', reason: `配置不是合法 JSON：${state.error}` }
   if (!state.hasFile || !state.json) return { action: 'skipped', reason: '配置文件不存在' }
 
   const json = state.json
   if (!json.mcpServers) return { action: 'skipped', reason: '没有 mcpServers' }
+  if (!state.hasQingshi) return { action: 'skipped', reason: '现在没有 qingshi 配置（可能已被你手动删掉）' }
+
+  const expected = record.written
+  const drift = expected ? JSON.stringify(state.current) !== JSON.stringify(expected) : false
+  if (drift && !force) {
+    return {
+      action: 'skipped',
+      reason: '这份 qingshi 配置在安装之后被改过，为避免覆盖你的修改没有动它（确要回滚加 --force）',
+    }
+  }
 
   if (record.action === 'added') {
     delete json.mcpServers.qingshi
@@ -162,7 +175,7 @@ export async function restoreQingshi(client, record) {
   const backup = `${client.file}.bak-${timestamp()}`
   await copyFile(client.file, backup)
   await writeFile(client.file, `${JSON.stringify(json, null, 2)}\n`, 'utf8')
-  return { action: 'restored', backup }
+  return { action: 'restored', backup, drift }
 }
 
 /** 给人手动粘的片段（JSONC / 无法代写的场景用）。 */

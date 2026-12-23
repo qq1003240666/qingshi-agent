@@ -12,6 +12,7 @@
 //   node scripts/uninstall.mjs --purge --purge-credentials
 //                                            再把登录凭证（auth.json）也删掉
 //   node scripts/uninstall.mjs --dry-run     只打印会做什么
+//   node scripts/uninstall.mjs --force       配置在安装后被改过也强制回滚（默认跳过，不覆盖你的修改）
 import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -22,13 +23,14 @@ const here = dirname(fileURLToPath(import.meta.url))
 const defaultInstallDir = resolve(here, '..', '..')
 
 function parseArgs(argv) {
-  const out = { dir: '', purge: false, purgeCredentials: false, dryRun: false }
+  const out = { dir: '', purge: false, purgeCredentials: false, dryRun: false, force: false }
   for (let i = 0; i < argv.length; i += 1) {
     const key = argv[i]
     if (key === '--dir') out.dir = argv[(i += 1)] || ''
     else if (key === '--purge') out.purge = true
     else if (key === '--purge-credentials') out.purgeCredentials = true
     else if (key === '--dry-run') out.dryRun = true
+    else if (key === '--force') out.force = true
   }
   return out
 }
@@ -93,7 +95,7 @@ async function main() {
         continue
       }
       try {
-        const result = await restoreQingshi(client, record)
+        const result = await restoreQingshi(client, record, { force: args.force })
         if (result.action === 'restored') {
           say(`  ✓ ${client.label}：已${record.action === 'added' ? '删除 qingshi 键' : '还原安装前的值'}；本次备份 ${result.backup}`)
         } else {
@@ -146,6 +148,8 @@ async function main() {
   say('')
   say('─'.repeat(56))
   say('完成。请重启 AI 客户端，让它重新读取配置。')
+  if (records.length && !args.dryRun)
+    say('如果上面有「被改过」而跳过的，说明那份配置在安装后你又动过；确要回滚就加 --force 再跑一次。')
   if (records.length && !args.dryRun) say('如果客户端里还能看到青史，检查一下是不是还有别的配置文件（README 列了常见位置）。')
 }
 

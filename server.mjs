@@ -4259,34 +4259,53 @@ server.tool(
   sessionId（可选）：默认最近一次任务
   itemIds（必填）：1~9 个 item_id
   maxSize（可选）：缩略图最长边，默认 512
-  confirm（可选）：首次调用必须先向用户说明「缩略图会发送给宿主 AI」，用户同意后传 true`,
+  confirm（可选）：本批照片**首次**看图时必须为 true —— 先向用户说明「这几张的缩略图会发送给宿主 AI」
+                   并取得同意。同意按 item_id 逐张记录；之后再看别的照片会重新询问。`,
   {
     sessionId: z.string().optional().describe('任务 session_id，默认最近一次'),
     itemIds: z.array(z.string()).min(1).max(9).describe('要看图的 item_id，最多 9 个'),
     maxSize: z.number().optional().describe('缩略图最长边，默认 512'),
-    confirm: z.boolean().optional().describe('这个任务首次识图时必须为 true：需先告诉用户缩略图会发送给宿主 AI 并取得同意'),
+    confirm: z.boolean().optional().describe('本批照片首次识图时必须为 true：需先告诉用户这几张的缩略图会发送给宿主 AI 并取得同意'),
   },
   async ({ sessionId, itemIds, maxSize, confirm }) => {
     const { id, state } = await resolveImportState(sessionId)
     if (!state) return { content: [{ type: 'text', text: `🔴 找不到导入任务${id ? `：${id}` : ''}` }] }
 
-    // 🔴 首次识图必须先取得用户同意：缩略图会离开本机进入宿主 AI 的上下文。
-    if (state.view_consent !== true) {
+    // 🔐 识图授权按「照片」记，不按「任务」记：
+    // 用户同意看这 3 张，不等于同意看这个任务里的另外 200 张。
+    const consented = new Set(
+      (Array.isArray(state.view_consented_item_ids) ? state.view_consented_item_ids : []).map(String),
+    )
+    const pending = itemIds.map(String).filter((itemId) => !consented.has(itemId))
+    if (pending.length) {
       if (confirm !== true) {
+        const rows = pending.map((itemId) => {
+          const located = previewPathOf(state, itemId)
+          if (!located) return `  · ${itemId}（本次任务里没有这张）`
+          const when = located.item.taken_at ? String(located.item.taken_at).replace('T', ' ') : '无 EXIF 拍摄时间'
+          return `  · ${located.item.name} · ${when} · item_id=${itemId}`
+        })
         return { content: [{ type: 'text', text: [
-          '🔐 识图前需要你确认一件事：',
+          `🔐 这 ${pending.length} 张照片还没有获得识图授权，需要你先确认：`,
           '',
-          '  为了判断画面主体，插件会把这几张照片生成**缩略图（最长边 512px 的 JPEG）**，',
-          '  作为工具结果交给**你正在使用的 AI**（宿主模型 / AI 服务商）。',
-          '  · 原图不会发送给 AI，只上传到青史（提交时）',
-          '  · 缩略图一旦进入对话，插件无法撤回，AI 服务商是否留存取决于它的隐私政策',
+          ...rows,
           '',
-          '👉 请先问用户「是否允许把这些照片的缩略图交给 AI 看」，同意后再调用一次并传 confirm=true。',
+          '同意后会发生什么：',
+          '  · 插件把这几张生成**缩略图**（最长边 512px 的 JPEG），作为工具结果交给**你正在使用的 AI**（宿主模型 / AI 服务商）',
+          '  · **原图不会发送给 AI**，只在提交时上传到青史',
+          '  · 缩略图一旦进入对话，插件无法撤回；AI 服务商是否留存取决于它的隐私政策',
+          `  · 只授权这 ${pending.length} 张：以后再看别的照片，会重新问你一次`,
+          '',
+          '👉 请把上面这份清单念给用户，问「是否允许这些照片的缩略图交给 AI 看」，同意后再调用一次并传 confirm=true。',
           '   用户不同意时不要调用本工具，改用 EXIF 拍摄时间 + 地点 + 用户描述来分组。',
         ].join('\n') }] }
       }
-      state.view_consent = true
-      state.view_consent_at = new Date().toISOString()
+      for (const itemId of pending) {
+        consented.add(itemId)
+        state.view_consented_at = state.view_consented_at && typeof state.view_consented_at === 'object' ? state.view_consented_at : {}
+        state.view_consented_at[itemId] = new Date().toISOString()
+      }
+      state.view_consented_item_ids = [...consented]
       await saveState(state)
     }
 

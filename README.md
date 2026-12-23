@@ -26,6 +26,7 @@
 
 > 关心隐私的话先看这两份：[PRIVACY.md](PRIVACY.md)（本机存了什么、哪些数据会出去、怎么清理）和 [DATA_FLOW.md](DATA_FLOW.md)（每条链路怎么走）。
 > 想知道「AI 该怎么用这些工具」看 [AGENT_GUIDE.md](AGENT_GUIDE.md)：场景化调用流程、称呼解析、权限与确认规则。AI 也可以在对话里调 `qingshi_guide` 现读。
+> **让别人（或别的 AI）帮你装**：把仓库地址和 [AI_INSTALL.md](AI_INSTALL.md) 给它，那是给 AI 看的十行版部署说明。
 
 ## 二、官网与愿景
 
@@ -130,6 +131,9 @@ node <安装目录>/repo/scripts/doctor.mjs      # 自检：Node / 依赖 / 网�
 node <安装目录>/repo/scripts/install.mjs     # 升级（重跑安装）
 node <安装目录>/repo/scripts/uninstall.mjs   # 卸载（--purge 连代码一起删，--purge-credentials 再删登录凭证）
 ```
+
+卸载是**按清单精确回滚**：只处理安装时改过的那个 `mcpServers.qingshi`，其它 server 一个字都不动。
+如果那份配置在安装之后被你手改过，卸载会跳过并告诉你（确要覆盖加 `--force`）。
 
 ### 3. 手动安装与接入（不想用脚本时）
 
@@ -318,7 +322,9 @@ qingshi_import_commit              上传并写入（需确认）
 ```
 
 时间规则：只信 **EXIF 拍摄时间**；按 **48 小时** 聚类；无 EXIF 的照片单独列出让你确认日期；
-跨多天自动标为「阶段事件」。HEIC / HEIF 会自动转成 JPG 副本再导入（Windows 需装「HEIF 图像扩展」，macOS 自带）；转换不了的会跳过并说明原因。
+跨多天自动标为「阶段事件」。**文件名、文件创建/修改时间都不会被当成拍摄时间**，也不会被写进图片。
+HEIC / HEIF 会自动转成 JPG 副本再导入（Windows 需装「HEIF 图像扩展」，macOS 自带）；转换只做格式，不改 EXIF、不改文件时间——
+转换器保留了多少 EXIF 就认多少，没保留就是「时间待确认」。转换不了的会跳过并说明原因。
 
 ### 场景三：写一颗时光胶囊
 
@@ -396,7 +402,7 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 7. **不为闲聊拉隐私**：提到人名不等于要查数据，只有问题确实需要时才拉取资料或生涯。
 8. **不做数据买卖**：青史是公益项目，不靠出卖数据获利。
 9. **共同经历邀请不可撤回**：发出后会通知被邀请人本人或其管理者；只有对方同意后，事件才会进入 TA 的生涯。
-10. **照片识图先问再发**：首次把缩略图交给宿主 AI 前会先取得你的同意；原图不会交给 AI。
+10. **照片识图逐张问**：把缩略图交给宿主 AI 前，必须逐张取得你的同意（同意哪几张只放哪几张，之后新增的照片会再问一次）；原图不会交给 AI。
 
 完整的字段说明、外发链路和删除边界见：
 
@@ -413,6 +419,7 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 | 预览页样式没更新 | 预览页跑在 MCP 进程里，改完代码需重启 MCP 客户端 |
 | commit 被拒「未确认」 | 需要明确同意后传 `confirm=true` |
 | 扫描时提示跳过 HEIC | 这台机器没有 HEIC 解码器（Windows 装「HEIF 图像扩展」，macOS 自带 sips），或先手动导出 JPG |
+| HEIC 照片都提示「时间待确认」 | 解码器转换时没保留 EXIF（Windows WIC 常见）。这不是 bug：插件不会用文件名或文件时间凑日期，请手动给个日期 |
 | 照片没有拍摄时间 | 文件里没有 EXIF，需要你确认日期 |
 | 手机照片下载失败 | 临时区会保留，稍后重试 `qingshi_import_phone_pull` |
 | 好友工具没出现 | 新版本需要重启 MCP 客户端才会加载 |
@@ -499,7 +506,7 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 | `qingshi_import_tools_check` | 检查 / 安装 jpegtran、oxipng |
 | `qingshi_import_optimize` | 对临时副本做无损压缩（需同意） |
 | `qingshi_import_places` | EXIF GPS 免费反查中文地名 |
-| `qingshi_import_view_images` | 返回缩略图给能识图的模型（**首次需用户同意**：缩略图会发送给宿主 AI） |
+| `qingshi_import_view_images` | 返回缩略图给能识图的模型（**逐张需用户同意**：缩略图会发送给宿主 AI） |
 | `qingshi_import_existing_events` | 查同期已有事件，判断新建还是追加 |
 | `qingshi_import_classify` | 全量重写分组计划 |
 | `qingshi_import_status` | 任务状态 + item_id 清单 + 预览页 |

@@ -18,7 +18,7 @@
 //   node scripts/install.mjs --dsh web           顺手把 DSH 的 web profile 也装上
 //   node scripts/install.mjs --dry-run           只打印计划，什么都不改
 import { spawn } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, platform, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -187,7 +187,10 @@ async function ensureRepo() {
     step('更新代码（zip 方式）')
     say('  当前是 zip 安装，没有 .git，无法增量更新 → 重新下载一份最新代码')
     if (args.dryRun) return 'zip'
-    rmSync(repoDir, { recursive: true, force: true })
+    // 不在这里删旧目录：下载/解压/换位都在 downloadZip 里做，失败能原样退回
+    if (await downloadZip()) return 'zip'
+    say('  ✗ 代码获取失败。原来那份代码没动，仍可继续使用。')
+    process.exit(1)
   }
 
   if (hasRepo) {
@@ -246,9 +249,15 @@ async function ensureRepo() {
       say('  ✓ 已克隆仓库')
       return 'git'
     }
+    // 版本写错了就别偷偷装一份 master 上去，直接把问题指出来
+    if (/not found|unknown revision|did not match/i.test(cloned.out)) {
+      say(`  ✗ 找不到版本 ${args.version}。可用的是 tag 或分支名，例如 --version v0.28.0 / --version master`)
+      process.exit(1)
+    }
     say('  git clone 失败，改用 zip 下载。')
   }
 
+  if (args.version) say(`  ⚠ zip 下载只能拿到 master 最新代码，--version ${args.version} 这次不生效`)
   const downloaded = await downloadZip()
   if (!downloaded) {
     say('  ✗ 代码获取失败。请检查网络（或代理）后重试。')
@@ -259,27 +268,64 @@ async function ensureRepo() {
 }
 
 async function downloadZip() {
-  const archive = join(tmpdir(), `qingshi-agent-${Date.now()}.zip`)
-  const extractDir = join(tmpdir(), `qingshi-agent-unzip-${Date.now()}`)
+  const stamp = Date.now()
+  const archive = join(tmpdir(), `qingshi-agent-${stamp}.zip`)
+  const extractDir = join(tmpdir(), `qingshi-agent-unzip-${stamp}`)
+  const staging = join(installDir, `.repo-staging-${stamp}`)
+  let movedAside = ''
   try {
     say(`  下载 ${ZIP_URL}`)
     const response = await fetch(ZIP_URL, { redirect: 'follow' })
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
     const buffer = Buffer.from(await response.arrayBuffer())
     writeFileSync(archive, buffer)
+
+    // ① 先全部解到临时区，确认内容完整再动已有目录
     mkdirSync(extractDir, { recursive: true })
     const tar = IS_WIN
       ? await run('tar', ['-xf', archive, '-C', extractDir])
       : await run('unzip', ['-o', archive, '-d', extractDir])
     if (!tar.ok) throw new Error(`解压失败：${tar.out.slice(0, 200)}`)
-    // zip 里有一层 qingshi-agent-master/，把里面的内容搬到 repo/
+    // zip 里有一层 qingshi-agent-master/
     const inner = readdirSync(extractDir, { withFileTypes: true }).find((d) => d.isDirectory())
     if (!inner) throw new Error('压缩包里没有目录')
-    rmSync(repoDir, { recursive: true, force: true })
-    cpSync(join(extractDir, inner.name), repoDir, { recursive: true })
+    const source = join(extractDir, inner.name)
+    if (!existsSync(join(source, 'server.mjs'))) throw new Error('压缩包里没有 server.mjs，像是坏包')
+
+    // ② 拷到同盘的暂存目录（同盘改名才快）；顺手把旧 node_modules 带过去，
+    //    免得每次 zip 更新都要重新装一遍依赖
+    rmSync(staging, { recursive: true, force: true })
+    cpSync(source, staging, { recursive: true })
+    if (existsSync(join(repoDir, 'node_modules'))) {
+      cpSync(join(repoDir, 'node_modules'), join(staging, 'node_modules'), { recursive: true })
+    }
+
+    // ③ 原子换位：旧目录先挪开，新目录就位后再删旧目录；
+    //    中途失败就把旧的挪回去，绝不出现「旧的删了、新的没到位」。
+    if (existsSync(repoDir)) {
+      movedAside = `${repoDir}.old-${stamp}`
+      renameSync(repoDir, movedAside)
+    }
+    try {
+      renameSync(staging, repoDir)
+    } catch (error) {
+      if (movedAside) renameSync(movedAside, repoDir)
+      throw error
+    }
+    if (movedAside) rmSync(movedAside, { recursive: true, force: true })
     return true
   } catch (error) {
     say(`  ✗ ${error?.message || error}`)
+    // 收尾：暂存区清掉；如果旧目录还躺在 .old-* 里，挪回来
+    rmSync(staging, { recursive: true, force: true })
+    if (movedAside && existsSync(movedAside) && !existsSync(repoDir)) {
+      try {
+        renameSync(movedAside, repoDir)
+        say('  已还原原有代码目录，安装目录没有被破坏。')
+      } catch {
+        say(`  ⚠ 原有代码目录在 ${movedAside}，需要手动改回 repo。`)
+      }
+    }
     return false
   } finally {
     rmSync(archive, { force: true })
@@ -376,7 +422,16 @@ async function configureClients() {
       const label = { added: '新增', updated: '更新', unchanged: '未变' }[result.action] || result.action
       say(`  ✓ ${client.label}：${label}${result.backup ? `；备份 ${result.backup}` : ''}`)
       if (result.action !== 'unchanged') {
-        records.push({ client: client.id, label: client.label, file: client.file, action: result.action, backup: result.backup, previous: result.previous })
+        records.push({
+          client: client.id,
+          label: client.label,
+          file: client.file,
+          action: result.action,
+          backup: result.backup,
+          previous: result.previous,
+          // 记下「我们写进去的那一份」，卸载时用来判断用户后来有没有改过
+          written: result.written,
+        })
       }
     } catch (error) {
       say(`  ✗ ${client.label}：${error?.message || error}`)
