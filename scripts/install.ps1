@@ -1,4 +1,4 @@
-# 青史 Agent 安装入口（Windows / PowerShell）。
+﻿# 青史 Agent 安装入口（Windows / PowerShell）。
 #
 # 这一层只做一件事：确保这台机器上有能用的 Node，然后把活交给 scripts/install.mjs。
 # 真正的安装逻辑（克隆、装依赖、写客户端配置、自检）都在 install.mjs 里，
