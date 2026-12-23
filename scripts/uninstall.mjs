@@ -76,6 +76,9 @@ async function main() {
   }
 
   const records = Array.isArray(manifest.configs) ? manifest.configs : []
+  // 因为「配置被改过」「JSON 已损坏」等原因没能回滚的，记下来：
+  // 这些客户端里还留着指向代码目录的 qingshi，代码目录要是删了就会变成启动不了的服务。
+  const skipped = []
   say(`安装时间：${manifest.installedAt || '未知'}`)
   say(`代码目录：${manifest.repoDir || '未知'}`)
   say('')
@@ -100,9 +103,11 @@ async function main() {
           say(`  ✓ ${client.label}：已${record.action === 'added' ? '删除 qingshi 键' : '还原安装前的值'}；本次备份 ${result.backup}`)
         } else {
           say(`  - ${client.label}：跳过（${result.reason}）`)
+          skipped.push({ label: client.label, reason: result.reason })
         }
       } catch (error) {
         say(`  ✗ ${client.label}：${error?.message || error}`)
+        skipped.push({ label: client.label, reason: error?.message || String(error) })
       }
     }
   }
@@ -116,6 +121,18 @@ async function main() {
   }
 
   say('')
+  if (args.purge && skipped.length && !args.force) {
+    // 留着指向代码目录的配置，又把代码删了 = 客户端里多一个永远启动不了的服务。
+    say('✗ 已停止删除代码目录：下面这些客户端配置没能回滚，')
+    say('  它们仍然指向这个代码目录，删掉代码会让客户端里出现一个启动不了的服务：')
+    for (const row of skipped) say(`    · ${row.label}：${row.reason}`)
+    say('')
+    say('  三选一：')
+    say('    1. 先按提示修好这些配置，再重跑卸载（推荐）')
+    say('    2. 加 --force：强制删代码目录（会留下失效配置）')
+    say('    3. 不加 --purge：只回滚配置，代码目录留着')
+    process.exit(1)
+  }
   if (args.purge) {
     if (args.dryRun) {
       say(`将删除代码目录：${installDir}`)

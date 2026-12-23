@@ -18,6 +18,7 @@
 //   node scripts/install.mjs --dsh web           顺手把 DSH 的 web profile 也装上
 //   node scripts/install.mjs --dry-run           只打印计划，什么都不改
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, platform, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -92,6 +93,8 @@ const installDir = args.dir ? resolve(args.dir) : detectSelfInstallDir() || defa
 const repoDir = join(installDir, 'repo')
 const manifestPath = join(installDir, 'install.json')
 const serverPath = join(repoDir, 'server.mjs')
+// 本次安装记录的依赖指纹，写进 manifest，下次升级时用来判断要不要重装依赖
+let currentDepsFingerprint = ''
 
 // ─── 小工具 ──────────────────────────────────────────────────────
 function say(text = '') {
@@ -341,20 +344,37 @@ function depsReady() {
   return true
 }
 
-async function installDeps(method) {
+/**
+ * 依赖声明的指纹：只对 dependencies 排序后取哈希。
+ * 用途：以后新增依赖时，光看 node_modules 里旧的两个包是否还在会误判成「装过了」，
+ * 于是新代码启动就缺包。指纹变了就重装，不变就跳过。
+ */
+function depsFingerprint() {
+  try {
+    const pkg = JSON.parse(readFileSync(join(repoDir, 'package.json'), 'utf8'))
+    const deps = pkg.dependencies || {}
+    const text = Object.keys(deps).sort().map((key) => `${key}@${deps[key]}`).join('\n')
+    return createHash('sha256').update(text).digest('hex').slice(0, 16)
+  } catch {
+    return ''
+  }
+}
+
+async function installDeps(method, previous) {
   step('安装依赖')
+  const fingerprint = depsFingerprint()
+  const changed = Boolean(previous?.depsFingerprint && fingerprint && previous.depsFingerprint !== fingerprint)
+  currentDepsFingerprint = fingerprint
+
   if (args.skipDeps) {
     say('  已跳过（--skip-deps）')
     return
   }
-  if (depsReady()) {
-    if (method === 'git') {
-      say('  ✓ 依赖已存在，跳过（代码更新后如需重装，删掉 node_modules 再跑一次）')
-      return
-    }
-    say('  ✓ 依赖已存在')
+  if (depsReady() && !changed) {
+    say(method === 'git' ? '  ✓ 依赖已存在且声明没变，跳过' : '  ✓ 依赖已存在')
     return
   }
+  if (changed) say('  package.json 的依赖声明有变化，重新安装一次依赖')
   if (args.dryRun) return
   const npm = IS_WIN ? 'npm.cmd' : 'npm'
   // --omit=dev：不装 devDependencies，装得更快、体积更小
@@ -369,6 +389,7 @@ async function installDeps(method) {
   say('        npm config delete proxy && npm config delete https-proxy')
   say('    2. 换镜像：npm config set registry https://registry.npmmirror.com')
   say('    3. 装好后再重跑本脚本（会自动跳过已完成的步骤）')
+  if (depsReady()) say('    现有依赖没有被动过，已装好的插件仍然可以启动。')
   process.exit(1)
 }
 
@@ -489,7 +510,8 @@ async function configureDsh() {
 // ─── manifest ────────────────────────────────────────────────────
 function readManifest() {
   try {
-    return JSON.parse(readFileSync(manifestPath, 'utf8'))
+    // 去掉 BOM：Windows 上手工编辑过清单时容易带上
+    return JSON.parse(readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, ''))
   } catch {
     return null
   }
@@ -517,6 +539,7 @@ function writeManifest(previous, method, configs, dsh) {
     serverPath,
     nodePath: process.execPath,
     method,
+    depsFingerprint: currentDepsFingerprint,
     qingshiHome: args.home || '',
     version: args.version || '',
     configs: merged,
@@ -545,7 +568,7 @@ async function main() {
     process.exit(1)
   }
 
-  await installDeps(method)
+  await installDeps(method, previous)
   const configs = await configureClients()
   const dsh = await configureDsh()
 

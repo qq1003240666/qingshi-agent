@@ -4258,25 +4258,37 @@ server.tool(
 参数：
   sessionId（可选）：默认最近一次任务
   itemIds（必填）：1~9 个 item_id
-  maxSize（可选）：缩略图最长边，默认 512
   confirm（可选）：本批照片**首次**看图时必须为 true —— 先向用户说明「这几张的缩略图会发送给宿主 AI」
-                   并取得同意。同意按 item_id 逐张记录；之后再看别的照片会重新询问。`,
+                   并取得同意。同意按 item_id 逐张记录；之后再看别的照片会重新询问。
+缩略图固定为最长边 512px 的 JPEG（不提供更大的尺寸参数，识图不需要更大）。`,
   {
     sessionId: z.string().optional().describe('任务 session_id，默认最近一次'),
     itemIds: z.array(z.string()).min(1).max(9).describe('要看图的 item_id，最多 9 个'),
-    maxSize: z.number().optional().describe('缩略图最长边，默认 512'),
     confirm: z.boolean().optional().describe('本批照片首次识图时必须为 true：需先告诉用户这几张的缩略图会发送给宿主 AI 并取得同意'),
   },
-  async ({ sessionId, itemIds, maxSize, confirm }) => {
+  async ({ sessionId, itemIds, confirm }) => {
     const { id, state } = await resolveImportState(sessionId)
     if (!state) return { content: [{ type: 'text', text: `🔴 找不到导入任务${id ? `：${id}` : ''}` }] }
+
+    // 先校验 itemIds：只认任务里真实存在的照片，避免无效 ID 混进授权名单
+    const validIds = []
+    const unknownIds = []
+    for (const raw of itemIds) {
+      const itemId = String(raw)
+      const exists = Boolean(previewPathOf(state, itemId))
+      if (exists) validIds.push(itemId)
+      else unknownIds.push(itemId)
+    }
+    if (!validIds.length) {
+      return { content: [{ type: 'text', text: `🔴 这些 item_id 都不在这个任务里：${unknownIds.join('、')}。先用 qingshi_import_status 看真实的 item_id。` }] }
+    }
 
     // 🔐 识图授权按「照片」记，不按「任务」记：
     // 用户同意看这 3 张，不等于同意看这个任务里的另外 200 张。
     const consented = new Set(
       (Array.isArray(state.view_consented_item_ids) ? state.view_consented_item_ids : []).map(String),
     )
-    const pending = itemIds.map(String).filter((itemId) => !consented.has(itemId))
+    const pending = validIds.filter((itemId) => !consented.has(itemId))
     if (pending.length) {
       if (confirm !== true) {
         const rows = pending.map((itemId) => {
@@ -4309,15 +4321,19 @@ server.tool(
       await saveState(state)
     }
 
-    const size = Math.max(256, Math.min(1024, Number(maxSize) || 512))
+    // 固定 512：授权提示里写的就是 512，发的也必须是 512，不能有一个「可放到 1024」的暗门
+    const size = 512
     const blocks = [{
       type: 'text',
-      text: `🖼️ 照片缩略图（${itemIds.length} 张，最长边 ${size}px）。仅用于判断画面主体，不要把这些图当原图上传。`,
+      text: `🖼️ 照片缩略图（${validIds.length} 张，最长边 ${size}px）。仅用于判断画面主体，不要把这些图当原图上传。`,
     }]
+    for (const itemId of unknownIds) {
+      blocks.push({ type: 'text', text: `⚠️ 这个任务里没有这张，已忽略：${itemId}` })
+    }
     const thumbDir = join(sessionDir(id), 'thumbs')
     await mkdir(thumbDir, { recursive: true })
 
-    for (const itemId of itemIds) {
+    for (const itemId of validIds) {
       const located = previewPathOf(state, String(itemId))
       if (!located) {
         blocks.push({ type: 'text', text: `⚠️ 找不到照片：${itemId}` })
