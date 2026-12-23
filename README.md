@@ -75,12 +75,65 @@
 ### 1. 准备
 
 - 一个青史账号（小程序或 [官网](https://www.iyouwc.cn) 注册）
-- Node.js **>= 22.4**（DSH 自身可能要求更高版本，以 DSH 安装提示为准）
+- Node.js **>= 22.4**（DSH 自身可能要求更高版本，以 DSH 安装提示为准；Windows 上缺 Node 时安装脚本会用 winget 帮你装）
 - 一个支持 MCP 的 AI 客户端
+- git（可选）：有 git 才能增量更新，没有的话脚本会自动改用 zip 下载
 
-### 2. 安装（源码）
+### 2. 安装（推荐：一条命令）
 
-当前**不发布 npm 包**，直接克隆仓库安装：
+**Windows（PowerShell）**
+
+```powershell
+git clone https://github.com/qq1003240666/qingshi-agent.git
+cd qingshi-agent
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1
+```
+
+没有 git 就下载 [master.zip](https://github.com/qq1003240666/qingshi-agent/archive/refs/heads/master.zip)，解压后进那个目录执行同样的命令。
+
+**macOS / Linux**
+
+```bash
+git clone https://github.com/qq1003240666/qingshi-agent.git
+cd qingshi-agent
+bash scripts/install.sh
+```
+
+脚本会一条条打印它做了什么：
+
+1. 检查 Node（>= 22.4）；Windows 上缺失就用 winget 装 LTS
+2. 把代码放到系统标准目录（Windows `%LOCALAPPDATA%\qingshi-agent`、macOS `~/Library/Application Support/qingshi-agent`、Linux `~/.local/share/qingshi-agent`）；目录已存在就 `git pull --ff-only` 更新
+3. `npm install --omit=dev`
+4. 探测已经装了的客户端（Trae / Trae CN / Cursor / Claude Desktop / WorkBuddy），**只改 `mcpServers.qingshi` 这一个键**，改前先备份成 `mcp.json.bak-<时间戳>`
+5. 写安装清单 `<安装目录>/install.json`：记下改过哪些文件、原来的值是什么（卸载靠它精确回滚）
+6. 跑一遍自检，把还不通的环指出来
+
+重复执行就是升级，不会重复加配置。
+
+常用参数：
+
+| 参数 | 作用 |
+|---|---|
+| `--dir <路径>` | 换安装目录 |
+| `--home <路径>` | 把凭证目录写进客户端配置（不写就用默认 `~/qingshi-plugin`） |
+| `--client trae-cn,workbuddy` | 只接这几个客户端 |
+| `--no-clients` | 只装代码，不碰任何客户端配置 |
+| `--version <tag>` | 切到指定 tag / 分支 |
+| `--dsh <profile>` | 顺便把插件装进 DSH 的某个 profile（需要本机已有 DSH） |
+| `--dry-run` | 只打印计划，不改任何文件 |
+| `--skip-deps` | 跳过 npm install |
+
+装完之后的维护命令：
+
+```bash
+node <安装目录>/repo/scripts/doctor.mjs      # 自检：Node / 依赖 / 网络 / 握手 / 登录态 / 客户端配置
+node <安装目录>/repo/scripts/install.mjs     # 升级（重跑安装）
+node <安装目录>/repo/scripts/uninstall.mjs   # 卸载（--purge 连代码一起删，--purge-credentials 再删登录凭证）
+```
+
+### 3. 手动安装与接入（不想用脚本时）
+
+当前**不发布 npm 包**，直接克隆仓库：
 
 ```bash
 git clone https://github.com/qq1003240666/qingshi-agent.git
@@ -89,8 +142,6 @@ npm install
 ```
 
 下面所有 `<项目绝对路径>` 都指这个克隆目录。
-
-### 3. 接入客户端
 
 **Trae / Cursor（`mcp.json`）**
 
@@ -135,6 +186,10 @@ npm install
 ```
 
 保存后到「设置 → 插件 → MCP 服务器」确认状态变绿。
+
+> 手动写配置时，`command` 建议填 **node 的绝对路径**（安装脚本写的就是绝对路径）。
+> 带图形界面的客户端启动子进程时不一定继承你终端里的 PATH，只写 `node` 会出现
+> `spawn node ENOENT`。查路径：Windows `where node`，macOS / Linux `which node`。
 
 **DeepSeek Harness（DSH）**
 
@@ -181,6 +236,21 @@ DSH 注意：DSH 自身有 Node 版本要求（以 `dsh --version` 或安装提�
 | `QINGSHI_API_BASE` | `https://api.iyouwc.cn` | 青史后端地址 |
 | `QINGSHI_H5_BASE` | `https://qingshi.iyouwc.cn` | H5 地址（打开事件详情用） |
 | `QINGSHI_REVERSE_GEOCODE_ENABLE` | `0` | 设为 `1` 才调用 BigDataCloud 把照片坐标反查成地名 |
+
+### 已知限制（按实机验证情况写，不夸大）
+
+- **实机验证范围**：安装 / 自检 / 卸载脚本只在 **Windows 11 + Node 22.18 + PowerShell 5** 上完整跑通过
+  （安装 → 重复安装 → 卸载 → 再安装）。**macOS 与 Linux 的脚本没有实机验证过**，逻辑与 Windows 同源，
+  但系统差异（路径、包管理器、权限）可能还有坑，遇到问题请反馈。
+- **客户端自动配置的范围**：脚本只写 Trae / Trae CN / Cursor / Claude Desktop / WorkBuddy 的 `mcp.json`。
+  VS Code、JetBrains 等用 JSONC（带注释）的配置文件**不会被自动改写**——注释一进去就没了，
+  请按上面「手动安装与接入」自己粘贴片段。
+- **不一致的配置不会被强改**：配置文件如果本身不是合法 JSON（有语法错误、带注释），脚本会跳过并提示，
+  不会去猜你的意思。
+- **DSH 默认不自动改**：DSH 的 profile 由 DSH 自己管理，脚本默认只打印命令；确认要自动装才加 `--dsh <profile>`。
+- **npm registry 不通时**：`npm install` 会失败（脚本会提示换镜像 `npm config set registry https://registry.npmmirror.com`）。
+  已经装好的插件不受影响。
+- **没有 npm 包**：当前只支持从 GitHub 源码安装 / 更新，不发布 npm 包。
 
 ### 4. 登录青史
 
@@ -346,7 +416,10 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 | 照片没有拍摄时间 | 文件里没有 EXIF，需要你确认日期 |
 | 手机照片下载失败 | 临时区会保留，稍后重试 `qingshi_import_phone_pull` |
 | 好友工具没出现 | 新版本需要重启 MCP 客户端才会加载 |
-| 找不到 npm 包 | 正常，当前只支持源码安装，见「快速开始 → 安装」 |
+| 找不到 npm 包 | 正常，当前只支持源码 / 安装脚本，见「快速开始 → 安装」 |
+| 安装脚本说「有未提交的本地修改」 | 更新前要保证代码目录干净：cd 进去 `git stash` 或 `git checkout -- .` 后重跑 |
+| 装完客户端里没出现青史 | 先重启客户端；再跑 `node <安装目录>/repo/scripts/doctor.mjs` 看它怎么说（常见是 command 不是绝对路径） |
+| 客户端里显示青史是红点 / 启动失败 | 跑 doctor；多半是 `npm install` 没装完（registry 不通）或代码目录被移动过，重跑一次安装即可 |
 | 看不到好友的生涯 | 对方没有设置「默认分享」，只能看基础资料 |
 | 想按编号改某条事件 | 预览页每条事件都有 `#编号`，直接说「把 #3 改成……」 |
 | 邀请了共同经历人但对方没看到 | 需要对方本人或其管理者在消息里同意，同意后才进入 TA 的生涯 |
