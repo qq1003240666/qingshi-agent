@@ -52,9 +52,12 @@ const API_BASE = process.env.QINGSHI_API_BASE || 'https://api.iyouwc.cn'
 const H5_BASE = process.env.QINGSHI_H5_BASE || 'https://qingshi.iyouwc.cn'
 const CLIENT_PLATFORM = 'plugin'
 // 版本号只保留一处来源：package.json，避免运行时与包版本不一致
+// 读之前去掉 BOM：Windows 上不少编辑器会把 package.json 存成带 BOM 的 UTF-8，
+// 而 JSON.parse 遇到 BOM 会直接抛错，静默退化成 0.0.0（doctor / qingshi_ping 都会显示错的版本）。
 const VERSION = (() => {
   try {
-    return JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version || '0.0.0'
+    const raw = readFileSync(new URL('./package.json', import.meta.url), 'utf8').replace(/^\uFEFF/, '')
+    return JSON.parse(raw).version || '0.0.0'
   } catch {
     return '0.0.0'
   }
@@ -98,8 +101,69 @@ const server = new McpServer({
 // 注册计数：启动日志里的工具数量按实际注册数打印，避免写死数字后再次对不上
 let registeredToolCount = 0
 const registerTool = server.tool.bind(server)
+
+// ─── 工具操作性质（MCP annotations）──────────────────────────────
+// 目的：让宿主 AI 调用之前就知道「这个工具会不会改数据、能不能重试」，不用从工具名猜。
+// 三档与 AGENT_GUIDE.md「工具的操作性质（只读 / 可写 / 不可逆）」一一对应：
+//   readonly     只读：不写后端、不改本机业务数据
+//   write        可写：会改数据（多数要 confirm=true），但重复调用可以收拾
+//   irreversible 不可逆：删除 / 审批 / 邀请 / 换二维码，做完没有撤回入口
+// 分类按工具的实际行为定，不按名字。**新增工具时必须归到某一档**：三个集合都没登记时
+// 默认按 write 处理（宁可让 AI 多问一句，也不要让它以为删除是只读）。
+const READONLY_TOOLS = new Set([
+  // 连通 / 指南 / 参考
+  'qingshi_ping', 'qingshi_event_tags', 'qingshi_guide',
+  // 身份与族谱（读）
+  'qingshi_me', 'qingshi_profile', 'qingshi_family_all', 'qingshi_kinship',
+  'qingshi_manageable_list', 'qingshi_manageable_user_detail',
+  // 生涯（读）与本地打开
+  'qingshi_career_list', 'qingshi_career_detail',
+  'qingshi_org_career_list', 'qingshi_org_career_detail',
+  'qingshi_open_event', 'qingshi_open_page',
+  // 组织（读）
+  'qingshi_org_list', 'qingshi_org_tree', 'qingshi_org_branch', 'qingshi_org_discover',
+  // 照片整理（读）：状态、看缩略图、查同期事件
+  'qingshi_import_status', 'qingshi_import_view_images', 'qingshi_import_existing_events',
+  // 时光胶囊 / 消息 / 好友 / 分享 / 评论（读）
+  'qingshi_time_capsule_list', 'qingshi_time_capsule_detail',
+  'qingshi_message_list', 'qingshi_message_unread_count', 'qingshi_message_detail',
+  'qingshi_friend_list', 'qingshi_search_user', 'qingshi_share_list', 'qingshi_event_comments',
+])
+
+const IRREVERSIBLE_TOOLS = new Set([
+  'qingshi_family_remove',        // 移除家庭成员
+  'qingshi_family_replace_qr',    // 换邀请码，旧码立即失效
+  'qingshi_org_remove_member',    // 移除组织成员
+  'qingshi_event_delete',         // 删除事件，不可恢复
+  'qingshi_event_comment_delete', // 删除评论
+  'qingshi_event_invite',         // 共同经历邀请，发出后不能撤回
+  'qingshi_time_capsule_delete',  // 删除胶囊，连媒体一起清
+  'qingshi_message_approve',      // 审批同意 / 拒绝，真实改变关系
+  'qingshi_friend_remove',        // 取消关注，分组和备注一起没
+])
+
+// openWorldHint 统一为 true：所有工具都会触达本机之外的状态（青史后端、对象存储、
+// 或宿主 AI）。idempotentHint 只对只读工具置 true —— 读两次结果一样。
+const ANNOTATION_SETS = {
+  readonly: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  write: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  irreversible: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+}
+
+function toolAnnotations(name) {
+  if (READONLY_TOOLS.has(name)) return ANNOTATION_SETS.readonly
+  if (IRREVERSIBLE_TOOLS.has(name)) return ANNOTATION_SETS.irreversible
+  return name.startsWith('qingshi_') ? ANNOTATION_SETS.write : undefined
+}
+
 server.tool = (...args) => {
   registeredToolCount += 1
+  // 在这一处统一补 annotations：67 个工具逐个手写容易漏，也容易和文档各说一套
+  if (args.length === 4 && typeof args[0] === 'string') {
+    const [name, description, paramsSchema, cb] = args
+    const annotations = toolAnnotations(name)
+    if (annotations) return registerTool(name, description, paramsSchema, annotations, cb)
+  }
   return registerTool(...args)
 }
 
@@ -182,6 +246,7 @@ server.tool(
 // 不在代码里再抄一份说明，避免文档和代码各说一套。
 const GUIDE_TOPICS = {
   start: '快速上手',
+  workflow: '按任务的工作流',
   identity: '称呼与身份',
   family: '族谱与关系',
   'career-read': '生涯：读',
@@ -221,7 +286,8 @@ server.tool(
 传 topic：返回该章节原文。
 
 装不下或不确定该用哪个工具时先看对应主题，比逐个试错更快：
-  start=整体原则  identity=人名/昵称/备注怎么解析成 uid
+  start=整体原则  workflow=按任务的工作流（含只读/可写/不可逆分类，推荐先看）
+  identity=人名/昵称/备注怎么解析成 uid
   family=族谱  career-read=查生涯  career-write=写/改/删生涯
   org=组织  photo=照片整理全流程  message=消息与审批
   social=好友与分享  capsule=时光胶囊  error=失败与重试  privacy=内部标识与隐私`,

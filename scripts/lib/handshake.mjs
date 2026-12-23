@@ -130,13 +130,15 @@ export async function listTools({ serverPath, env = {}, home = '', timeoutMs = D
   return { tools, serverInfo, stderr: stderrText, ok: result }
 }
 
-/** 工具对比只比较对外可见字段：名字、标题、描述、输入 schema。 */
+/** 工具对比只比较对外可见字段：名字、标题、描述、输入 schema、操作性质注解。 */
 export function normalizeTool(tool) {
   return {
     name: tool.name,
     title: tool.title || '',
     description: String(tool.description || '').replace(/\r\n/g, '\n').trim(),
     inputSchema: tool.inputSchema || {},
+    // annotations（只读 / 不可逆 / 幂等）也是客户端能看到的对外契约，改错会直接影响 AI 的判断
+    annotations: tool.annotations || {},
   }
 }
 
@@ -151,7 +153,7 @@ export function diffTools(oldList = [], newList = []) {
     const prev = oldMap.get(name)
     if (!prev) continue
     if (JSON.stringify(prev) === JSON.stringify(next)) continue
-    const fields = ['description', 'inputSchema', 'title'].filter(
+    const fields = ['description', 'inputSchema', 'title', 'annotations'].filter(
       (key) => JSON.stringify(prev[key]) !== JSON.stringify(next[key]),
     )
     changed.push({ name, fields })

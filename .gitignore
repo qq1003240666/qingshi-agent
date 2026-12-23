@@ -32,5 +32,8 @@ desktop.ini
 coverage/
 .screenshots/
 
+# ── 开发者文档（只给开发者看，不随仓库分发）────────
+dev-docs/
+
 # ── 历史遗留文件（入口是 server.mjs，此文件未使用）──
 index.js

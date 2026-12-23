@@ -9,6 +9,7 @@
 - 与 **「青史永存」小程序** 配套使用，读写同一个青史账号
 - 一套代码，多客户端：Trae / Cursor / Claude Desktop / WorkBuddy / DeepSeek Harness
 - 纯 MCP 层：只做参数转译、鉴权和格式化，业务全部调用青史官方后端接口
+- **当前稳定版本：0.31.0**（以 `package.json` 为准；装好后可以调 `qingshi_ping` 看实际运行的版本号）
 
 ---
 
@@ -24,7 +25,7 @@
 
 使用前需要：**先在青史注册账号**，然后在插件里登录授权。插件只能读写你账号里有权限访问的数据。
 
-> 关心隐私的话先看这两份：[PRIVACY.md](PRIVACY.md)（本机存了什么、哪些数据会出去、怎么清理）和 [DATA_FLOW.md](DATA_FLOW.md)（每条链路怎么走）。
+> 关心隐私的话先看 [PRIVACY.md](PRIVACY.md)：本机存了什么、哪些数据会出去、怎么清理。
 > 想知道「AI 该怎么用这些工具」看 [AGENT_GUIDE.md](AGENT_GUIDE.md)：场景化调用流程、称呼解析、权限与确认规则。AI 也可以在对话里调 `qingshi_guide` 现读。
 > **让别人（或别的 AI）帮你装**：把仓库地址和 [AI_INSTALL.md](AI_INSTALL.md) 给它，那是给 AI 看的十行版部署说明。
 
@@ -243,11 +244,8 @@ DSH 注意：DSH 自身有 Node 版本要求（以 `dsh --version` 或安装提�
 | `QINGSHI_H5_BASE` | `https://qingshi.iyouwc.cn` | H5 地址（打开事件详情用） |
 | `QINGSHI_REVERSE_GEOCODE_ENABLE` | `0` | 设为 `1` 才调用 BigDataCloud 把照片坐标反查成地名 |
 
-### 已知限制（按实机验证情况写，不夸大）
+### 已知限制
 
-- **实机验证范围**：安装 / 自检 / 卸载脚本只在 **Windows 11 + Node 22.18 + PowerShell 5** 上完整跑通过
-  （安装 → 重复安装 → 卸载 → 再安装）。**macOS 与 Linux 的脚本没有实机验证过**，逻辑与 Windows 同源，
-  但系统差异（路径、包管理器、权限）可能还有坑，遇到问题请反馈。
 - **客户端自动配置的范围**：脚本只写 Trae / Trae CN / Cursor / Claude Desktop / WorkBuddy 的 `mcp.json`。
   VS Code、JetBrains 等用 JSONC（带注释）的配置文件**不会被自动改写**——注释一进去就没了，
   请按上面「手动安装与接入」自己粘贴片段。
@@ -398,7 +396,7 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 
 1. **只在你授权范围内流转**：读写的是你青史账号里有权限的数据，代管他人前先查权限。
 2. **凭证只留在本地**：token 保存在 `QINGSHI_HOME/auth.json`，不会出现在对话里。
-3. **预览页只在本地**：只绑 `127.0.0.1`，端口随机，URL 带一次性密钥，闲置 30 分钟自动关闭。
+3. **预览页与登录页只在本地**：都只绑 `127.0.0.1`、端口随机。预览页 URL 带一次性密钥、闲置 30 分钟自动关闭；登录页额外校验 `Host` / `Origin`、限制短信与扫码接口的调用频率、登录成功后立即关闭。
 4. **照片只读**：导入时把照片复制成副本放在系统临时目录（`<TEMP>/qingshi-import/<session_id>/`），原文件不改名、不移动、不删除；提交成功或取消后立即删除副本，只有失败的任务为了重试才保留，且启动时清理超过 24 小时的残留。
 5. **写入必须确认**：导入、发胶囊、审批等写操作都需要明确的 `confirm=true`。
 6. **删除必须确认**：`qingshi_event_delete` 删除事件不可恢复；共享事件传 `careerUid` 只让某位共同经历人退出共享，不删除原事件。
@@ -407,10 +405,7 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 9. **共同经历邀请不可撤回**：发出后会通知被邀请人本人或其管理者；只有对方同意后，事件才会进入 TA 的生涯。
 10. **照片识图逐张问**：把缩略图交给宿主 AI 前，必须逐张取得你的同意（同意哪几张只放哪几张，之后新增的照片会再问一次）；原图不会交给 AI。
 
-完整的字段说明、外发链路和删除边界见：
-
-- [PRIVACY.md](PRIVACY.md) — 隐私说明：本机存了什么、哪些数据会出去、怎么清理
-- [DATA_FLOW.md](DATA_FLOW.md) — 数据流向：每条链路的实际走向与代码位置
+完整的字段说明、外发链路和删除边界见 [PRIVACY.md](PRIVACY.md) — 隐私说明：本机存了什么、哪些数据会出去、怎么清理。
 
 ## 八、常见问题
 
@@ -565,7 +560,6 @@ qingshi-agent/
 │   └── ...               请求、登录、工作区、上传等基础模块
 ├── cordis.patch.yml      DSH 组合包配置层（源码安装时自动插入 MCP 客户端）
 ├── PRIVACY.md            隐私说明（本机存什么、哪些数据会外发）
-├── DATA_FLOW.md          数据流向说明（每条链路的实际走向）
 ├── AGENT_GUIDE.md        AI 使用指南（场景 → 调用链 → 权限与确认）
 ├── scripts/
 │   └── tools-snapshot.mjs 工具清单快照（改完代码对比 schema 有没有变）
@@ -580,6 +574,7 @@ node --check server.mjs   # 改完代码做一次语法检查
 ```
 
 - 依赖 `@modelcontextprotocol/sdk` 与 `zod`
+- **发版清单**：版本号只写在 `package.json` 一处，但对外声明的版本要一起改——`package.json` / `package-lock.json`、`PRIVACY.md` 顶部「适用版本」、本文件「当前稳定版本」；改完跑 `node scripts/doctor.mjs`（会显示握手版本）和 `node scripts/tools-snapshot.mjs`（工具数应为 67）
 - 无损压缩工具按需下载到 `QINGSHI_HOME/tools`，不写入系统目录
 - 凭证与工具都在 `QINGSHI_HOME`：凭证只有 `auth.json` 一份，删掉它即可清空登录态
 - 照片导入的中间副本和任务状态不放在 `QINGSHI_HOME`，而在系统临时目录 `<TEMP>/qingshi-import/`，成功或取消后即删

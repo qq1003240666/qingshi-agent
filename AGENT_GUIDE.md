@@ -31,6 +31,43 @@
 
 ---
 
+## 按任务的工作流
+
+67 个工具不是让你从名字里猜用法。用户的话通常对应下面某一条**固定流程**——先认出是哪一类任务，再按顺序调，不要跳步、不要临时发明顺序。
+
+| 任务 | 流程 |
+|---|---|
+| 查询某人的经历 | 用户识别（`qingshi_manageable_list` / `qingshi_friend_list` / `qingshi_search_user`）→ `qingshi_career_list` → 需要细节才 `qingshi_career_detail` |
+| 记录个人经历 | 整理内容（标题 / `eventTag` / 日期 / 地点）→ 复述给用户确认 → `qingshi_event_add(confirm=true)` |
+| 修改已有经历 | 定位 `event_id`（`qingshi_career_list`）→ 复述改动点 → `qingshi_event_edit(confirm=true)` |
+| 整理老照片 | `qingshi_import_local_start`（或 `_phone_start`）→ `qingshi_import_tools_check`（可选压缩）→ `qingshi_import_places`（默认关闭）→ `qingshi_import_existing_events` → `qingshi_import_classify` → 预览页确认 → `qingshi_import_commit(confirm=true)` |
+| 查询家庭关系 | `qingshi_me` → `qingshi_family_all` → 需要称谓换算时 `qingshi_kinship` |
+| 处理审批 | `qingshi_message_unread_count` → `qingshi_message_list(unreadOnly=true)` → `qingshi_message_detail` → 用户逐条确认 → `qingshi_message_approve(confirm=true)` |
+| 创建时光胶囊 | 整理标题 / 正文 / 接收人 / 解锁日期 → 复述确认 → `qingshi_time_capsule_create(confirm=true)` |
+| 邀请共同经历人 | `qingshi_friend_list` 解析 uid → 确认 `event_id` → `qingshi_event_invite(confirm=true)` |
+| 分享一批经历 | `qingshi_career_list` 选事件 → 确认标题与范围 → `qingshi_share_create(confirm=true)` |
+
+**共同规则**
+
+1. 流程里的「确认」都是对用户说的，不是对你自己说的：必须真的问过，才能传 `confirm=true`。
+2. 每步结果够用就停。不要为了「更全面」把整条链路的工具都跑一遍。
+3. 用户只问了一句闲聊，最多走到「用户识别」就停，不要顺手拉生涯和族谱。
+4. 拿不准属于哪类任务时，先调 `qingshi_guide` 看对应主题，不要靠试错。
+
+**工具的操作性质（只读 / 可写 / 不可逆）**
+
+`tools/list` 里每个工具都带 MCP 标准 `annotations`：`readOnlyHint`（只读）、`destructiveHint`（不可逆）、`idempotentHint`（重复调用结果是否一致）。按这三档理解：
+
+| 档位 | 判据 | 典型工具 | 你该怎么做 |
+|---|---|---|---|
+| 只读 | `readOnlyHint: true` | `qingshi_me`、`qingshi_career_list`、`qingshi_family_all`、`qingshi_message_detail`、`qingshi_import_status` | 可以按需直接调，不要为同一问题反复调 |
+| 可写 | `readOnlyHint: false`、`destructiveHint: false` | `qingshi_event_add`、`qingshi_event_edit`、`qingshi_share_create`、`qingshi_profile_update` | 先预览、先确认，再 `confirm=true` |
+| 不可逆 | `destructiveHint: true` | `qingshi_event_delete`、`qingshi_family_remove`、`qingshi_org_remove_member`、`qingshi_friend_remove`、`qingshi_time_capsule_delete`、`qingshi_event_comment_delete`、`qingshi_message_approve`、`qingshi_event_invite` | 单独一条一条问，绝不批量；做完没法撤回 |
+
+客户端如果没展示 `annotations`，按 `AGENT_GUIDE.md` 各章节里写的「需确认」「不可恢复」判断，结论一致。
+
+---
+
 ## 称呼与身份
 
 **解析顺序（从便宜到贵，能停就停）**
@@ -255,4 +292,4 @@ qingshi_import_phone_start → 用户手机扫码上传 → qingshi_import_phone
 - 不要为了「更完整」批量拉取与当前问题无关的隐私数据（别人的族谱、消息、胶囊）。
 - 不要复述令牌、路径、二维码内容以外的敏感信息。
 - 涉及「照片交给 AI 看」时，先说明缩略图会发送给宿主 AI，取得同意再调用。
-- 具体的本机存储与外部数据流向见仓库里的 `PRIVACY.md` 与 `DATA_FLOW.md`；用户问起时可以直接引用结论，但**不要承诺**插件无法控制的事情（比如宿主 AI 会不会保存对话）。
+- 具体的本机存储与外部数据流向见 `PRIVACY.md`（随仓库分发）；用户问起时可以直接引用结论，但**不要承诺**插件无法控制的事情（比如宿主 AI 会不会保存对话）。

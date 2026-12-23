@@ -1,6 +1,6 @@
-﻿{
+{
   "name": "qingshi-agent-v2",
-  "version": "0.30.0",
+  "version": "0.31.0",
   "description": "青史 AI Agent — 标准 MCP Server，可接入 Trae / Cursor / Claude Desktop / WorkBuddy / DeepSeek Harness",
   "type": "module",
   "license": "MIT",
@@ -33,7 +33,6 @@
     "AGENT_GUIDE.md",
     "AI_INSTALL.md",
     "PRIVACY.md",
-    "DATA_FLOW.md",
     "README.md"
   ],
   "dsh": {
