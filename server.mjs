@@ -43,7 +43,7 @@ import {
 } from './lib/local-import.js'
 import { ensurePreviewServer, stopPreviewServer } from './lib/preview-server.js'
 import { commitImport } from './lib/import-commit.js'
-import { reverseGeocode, placeKey } from './lib/geocode.js'
+import { reverseGeocode, reverseGeocodeEnabled, placeKey } from './lib/geocode.js'
 import { makeThumbnail } from './lib/thumbnail.js'
 import { createUploader } from './lib/upload.js'
 
@@ -91,6 +91,7 @@ const server = new McpServer({
     '面向用户时请用姓名、亲属关系、组织名、日期、事件标题等自然语言描述。',
     '当用户用姓名或备注提到某个人时，先用 qingshi_manageable_list / qingshi_friend_list / qingshi_search_user 把称呼解析成 uid；',
     '只有问题确实需要时才拉取该人的资料或生涯，不要为闲聊批量获取隐私数据；同名或同备注有多个候选时，先列出来让用户确认。',
+    '不确定该用哪个工具、或不确定调用顺序时，先调 qingshi_guide 看对应主题，不要靠试错。',
   ].join(''),
 })
 
@@ -173,6 +174,76 @@ server.tool(
         ].join('\n')
       }]
     }
+  }
+)
+
+// ─── 3. qingshi_guide（按主题读取 AGENT_GUIDE.md）─────────────────
+// 唯一事实来源是仓库里的 AGENT_GUIDE.md：这里只做「按标题切章节」，
+// 不在代码里再抄一份说明，避免文档和代码各说一套。
+const GUIDE_TOPICS = {
+  start: '快速上手',
+  identity: '称呼与身份',
+  family: '族谱与关系',
+  'career-read': '生涯：读',
+  'career-write': '生涯：写 / 改 / 删',
+  org: '组织',
+  photo: '照片整理',
+  message: '消息与审批',
+  social: '好友与分享',
+  capsule: '时光胶囊',
+  error: '失败处理',
+  privacy: '内部标识与隐私',
+}
+
+function readGuideSections() {
+  let text = ''
+  try {
+    text = readFileSync(new URL('./AGENT_GUIDE.md', import.meta.url), 'utf8')
+  } catch {
+    return null
+  }
+  const map = new Map()
+  const parts = text.split(/\r?\n## /)
+  for (let i = 1; i < parts.length; i += 1) {
+    const part = parts[i]
+    const breakAt = part.indexOf('\n')
+    const heading = (breakAt === -1 ? part : part.slice(0, breakAt)).trim()
+    if (heading) map.set(heading, part.trim())
+  }
+  return map
+}
+
+server.tool(
+  'qingshi_guide',
+  `读取青史 Agent 使用指南（怎么选工具、按什么顺序调、什么必须先问用户）。
+
+不传 topic：返回主题目录。
+传 topic：返回该章节原文。
+
+装不下或不确定该用哪个工具时先看对应主题，比逐个试错更快：
+  start=整体原则  identity=人名/昵称/备注怎么解析成 uid
+  family=族谱  career-read=查生涯  career-write=写/改/删生涯
+  org=组织  photo=照片整理全流程  message=消息与审批
+  social=好友与分享  capsule=时光胶囊  error=失败与重试  privacy=内部标识与隐私`,
+  {
+    topic: z.string().optional().describe('主题名，见工具描述；不传=先看目录'),
+  },
+  async ({ topic }) => {
+    const sections = readGuideSections()
+    if (!sections) {
+      return { content: [{ type: 'text', text: '🔴 找不到 AGENT_GUIDE.md（安装包可能不完整），请重新安装或从仓库获取。' }] }
+    }
+    const key = String(topic || '').trim().toLowerCase()
+    const catalog = Object.entries(GUIDE_TOPICS).map(([name, heading]) => `  ${name} ── ${heading}`).join('\n')
+    if (!key) {
+      return { content: [{ type: 'text', text: `📖 青史 Agent 使用指南（按主题取）\n\n${catalog}\n\n调用示例：qingshi_guide({ topic: "photo" })` }] }
+    }
+    const heading = GUIDE_TOPICS[key]
+    const body = heading ? sections.get(heading) : ''
+    if (!body) {
+      return { content: [{ type: 'text', text: `⚠️ 没有主题「${key}」。可用主题：\n\n${catalog}` }] }
+    }
+    return { content: [{ type: 'text', text: `## ${body}` }] }
   }
 )
 
@@ -2503,16 +2574,18 @@ function buildH5PageUrl(page, params = {}) {
 }
 
 // ─── 15. qingshi_open_event ──────────────────────────────────────
-// 🔴 已移除 qingshi_event_delete（2026-12-01 生产事故后）：MCP 不再提供任何删除生涯的入口。
-//   删除唯一路径：打开青史 H5 事件详情页，由用户手动删除。
+// 删除能力现状：qingshi_event_delete 已恢复且可用（需 confirm=true）。
+//   本工具是「引导用户自己在 H5 上删/看」的补充入口，不是唯一删除路径。
 //   H5 路由：/#/pages/career/sub/eventDetail?event_id=xxx&uid=xxx（组织事件用 org_id + type=organization）
 //   来源：核心代码/pages/career/sub/eventDetail.vue onLoad(L941-956)
 server.tool(
   'qingshi_open_event',
   `打开青史 H5 的事件详情页（系统默认浏览器）。
 
-🔴 **MCP 已不提供删除接口。**
-   要删除事件时，调用本工具打开页面，让用户自己在页面上确认并删除。
+删除有两条路，按用户意愿选：
+  · 直接在对话里删：qingshi_event_delete（需 confirm=true，不可恢复）
+  · 让用户自己看着删：调本工具打开页面，由用户在页面上手动删除
+共享事件想「只让某位共同经历人退出」时，用 qingshi_event_delete 传那个人的 uid。
 
 参数：
   eventId（必填）：事件 id
@@ -4129,6 +4202,15 @@ server.tool(
     }
 
     const limit = Math.max(1, Math.min(30, Number(maxPlaces) || 20))
+    // 默认关闭：坐标属于位置隐私，没显式开启就一个请求都不发
+    if (!reverseGeocodeEnabled()) {
+      return { content: [{ type: 'text', text: [
+        '🔒 地点反查默认关闭（开启后会把照片的经纬度发给 BigDataCloud）。',
+        `  本批照片共 ${points.size} 个坐标点，现在没有发出任何请求。`,
+        '  · 需要开启：设置环境变量 QINGSHI_REVERSE_GEOCODE_ENABLE=1 后重启客户端',
+        '  · 不想开启：直接用画面内容 + 日期生成标题，不要自己编地名',
+      ].join('\n') }] }
+    }
     const allPoints = Array.from(points.values())
     const chosen = allPoints.slice(0, limit)
     state.geocode_cache = state.geocode_cache || {}
@@ -4176,15 +4258,37 @@ server.tool(
 参数：
   sessionId（可选）：默认最近一次任务
   itemIds（必填）：1~9 个 item_id
-  maxSize（可选）：缩略图最长边，默认 512`,
+  maxSize（可选）：缩略图最长边，默认 512
+  confirm（可选）：首次调用必须先向用户说明「缩略图会发送给宿主 AI」，用户同意后传 true`,
   {
     sessionId: z.string().optional().describe('任务 session_id，默认最近一次'),
     itemIds: z.array(z.string()).min(1).max(9).describe('要看图的 item_id，最多 9 个'),
     maxSize: z.number().optional().describe('缩略图最长边，默认 512'),
+    confirm: z.boolean().optional().describe('这个任务首次识图时必须为 true：需先告诉用户缩略图会发送给宿主 AI 并取得同意'),
   },
-  async ({ sessionId, itemIds, maxSize }) => {
+  async ({ sessionId, itemIds, maxSize, confirm }) => {
     const { id, state } = await resolveImportState(sessionId)
     if (!state) return { content: [{ type: 'text', text: `🔴 找不到导入任务${id ? `：${id}` : ''}` }] }
+
+    // 🔴 首次识图必须先取得用户同意：缩略图会离开本机进入宿主 AI 的上下文。
+    if (state.view_consent !== true) {
+      if (confirm !== true) {
+        return { content: [{ type: 'text', text: [
+          '🔐 识图前需要你确认一件事：',
+          '',
+          '  为了判断画面主体，插件会把这几张照片生成**缩略图（最长边 512px 的 JPEG）**，',
+          '  作为工具结果交给**你正在使用的 AI**（宿主模型 / AI 服务商）。',
+          '  · 原图不会发送给 AI，只上传到青史（提交时）',
+          '  · 缩略图一旦进入对话，插件无法撤回，AI 服务商是否留存取决于它的隐私政策',
+          '',
+          '👉 请先问用户「是否允许把这些照片的缩略图交给 AI 看」，同意后再调用一次并传 confirm=true。',
+          '   用户不同意时不要调用本工具，改用 EXIF 拍摄时间 + 地点 + 用户描述来分组。',
+        ].join('\n') }] }
+      }
+      state.view_consent = true
+      state.view_consent_at = new Date().toISOString()
+      await saveState(state)
+    }
 
     const size = Math.max(256, Math.min(1024, Number(maxSize) || 512))
     const blocks = [{

@@ -24,6 +24,9 @@
 
 使用前需要：**先在青史注册账号**，然后在插件里登录授权。插件只能读写你账号里有权限访问的数据。
 
+> 关心隐私的话先看这两份：[PRIVACY.md](PRIVACY.md)（本机存了什么、哪些数据会出去、怎么清理）和 [DATA_FLOW.md](DATA_FLOW.md)（每条链路怎么走）。
+> 想知道「AI 该怎么用这些工具」看 [AGENT_GUIDE.md](AGENT_GUIDE.md)：场景化调用流程、称呼解析、权限与确认规则。AI 也可以在对话里调 `qingshi_guide` 现读。
+
 ## 二、官网与愿景
 
 官网：[**www.iyouwc.cn**](https://www.iyouwc.cn)
@@ -323,6 +326,12 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 7. **不为闲聊拉隐私**：提到人名不等于要查数据，只有问题确实需要时才拉取资料或生涯。
 8. **不做数据买卖**：青史是公益项目，不靠出卖数据获利。
 9. **共同经历邀请不可撤回**：发出后会通知被邀请人本人或其管理者；只有对方同意后，事件才会进入 TA 的生涯。
+10. **照片识图先问再发**：首次把缩略图交给宿主 AI 前会先取得你的同意；原图不会交给 AI。
+
+完整的字段说明、外发链路和删除边界见：
+
+- [PRIVACY.md](PRIVACY.md) — 隐私说明：本机存了什么、哪些数据会出去、怎么清理
+- [DATA_FLOW.md](DATA_FLOW.md) — 数据流向：每条链路的实际走向与代码位置
 
 ## 八、常见问题
 
@@ -347,7 +356,7 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 ## 进阶：工具清单
 
 <details>
-<summary>共 66 个工具（点击展开）</summary>
+<summary>共 67 个工具（点击展开）</summary>
 
 ### 基础
 
@@ -356,6 +365,7 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 | `qingshi_ping` | 连通性、登录状态、eventTag 数量 |
 | `qingshi_event_tags` | 25 个合法 eventTag（所有写操作必须从这里选） |
 | `qingshi_login` | 本地登录页（手机号验证码 / 微信扫码） |
+| `qingshi_guide` | 按主题读取使用指南（`AGENT_GUIDE.md` 的入口），AI 不确定怎么调时先看它 |
 
 ### 身份与族谱
 
@@ -416,7 +426,7 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 | `qingshi_import_tools_check` | 检查 / 安装 jpegtran、oxipng |
 | `qingshi_import_optimize` | 对临时副本做无损压缩（需同意） |
 | `qingshi_import_places` | EXIF GPS 免费反查中文地名 |
-| `qingshi_import_view_images` | 返回缩略图给能识图的模型 |
+| `qingshi_import_view_images` | 返回缩略图给能识图的模型（**首次需用户同意**：缩略图会发送给宿主 AI） |
 | `qingshi_import_existing_events` | 查同期已有事件，判断新建还是追加 |
 | `qingshi_import_classify` | 全量重写分组计划 |
 | `qingshi_import_status` | 任务状态 + item_id 清单 + 预览页 |
@@ -461,7 +471,7 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 
 ```text
 qingshi-agent/
-├── server.mjs            MCP server 入口（66 个工具）
+├── server.mjs            MCP server 入口（67 个工具）
 ├── lib/
 │   ├── local-import.js   照片扫描、复制、EXIF 时间聚类、分组计划
 │   ├── exif.js           只读 EXIF 解析（拍摄时间 / GPS / 设备）
@@ -471,6 +481,11 @@ qingshi-agent/
 │   ├── lossless-tools.js jpegtran / oxipng 无损压缩
 │   └── ...               请求、登录、工作区、上传等基础模块
 ├── cordis.patch.yml      DSH 组合包配置层（源码安装时自动插入 MCP 客户端）
+├── PRIVACY.md            隐私说明（本机存什么、哪些数据会外发）
+├── DATA_FLOW.md          数据流向说明（每条链路的实际走向）
+├── AGENT_GUIDE.md        AI 使用指南（场景 → 调用链 → 权限与确认）
+├── scripts/
+│   └── tools-snapshot.mjs 工具清单快照（改完代码对比 schema 有没有变）
 ├── README.md
 ├── .gitignore
 └── package.json
