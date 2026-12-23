@@ -20,7 +20,8 @@
 import { spawn } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, platform, tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { buildEntry, detectClients, upsertQingshi } from './lib/clients.mjs'
 
 const REPO_URL = 'https://github.com/qq1003240666/qingshi-agent.git'
@@ -28,6 +29,8 @@ const REPO_SLUG = 'qq1003240666/qingshi-agent'
 const ZIP_URL = `https://codeload.github.com/${REPO_SLUG}/zip/refs/heads/master`
 const IS_WIN = platform() === 'win32'
 const MIN_NODE = [22, 4]
+
+const here = dirname(fileURLToPath(import.meta.url))
 
 // ─── 参数 ────────────────────────────────────────────────────────
 function defaultInstallDir() {
@@ -70,7 +73,22 @@ function parseArgs(argv) {
 }
 
 const args = parseArgs(process.argv.slice(2))
-const installDir = args.dir ? resolve(args.dir) : defaultInstallDir()
+
+/**
+ * 如果本脚本就在某个装好的目录里跑（<安装目录>/repo/scripts/install.mjs），
+ * 默认就地升级，而不是又装一份到系统默认目录。
+ */
+function detectSelfInstallDir() {
+  const candidate = resolve(here, '..', '..')
+  try {
+    const manifest = JSON.parse(readFileSync(join(candidate, 'install.json'), 'utf8'))
+    return manifest?.installer === 'qingshi-agent-install' ? candidate : ''
+  } catch {
+    return ''
+  }
+}
+
+const installDir = args.dir ? resolve(args.dir) : detectSelfInstallDir() || defaultInstallDir()
 const repoDir = join(installDir, 'repo')
 const manifestPath = join(installDir, 'install.json')
 const serverPath = join(repoDir, 'server.mjs')
