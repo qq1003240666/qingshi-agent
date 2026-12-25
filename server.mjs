@@ -22,7 +22,7 @@ import { tmpdir } from 'node:os'
 import { createRequest } from './lib/request.js'
 import { createWorkspace, defaultWorkspaceDir } from './lib/workspace.js'
 import { openInWindow } from './lib/open-browser.js'
-import { EVENT_TAGS, validateEventTag, normalizeEventTag, formatTagListForAI } from './lib/event-tags.js'
+import { EVENT_TAGS, EVENT_TAG_COUNT, validateEventTag, normalizeEventTag, formatTagListForAI } from './lib/event-tags.js'
 import { startLoginServer } from './lib/login-server.js'
 import {
   newState,
@@ -213,7 +213,7 @@ server.tool(
 
 server.tool(
   'qingshi_event_tags',
-  '获取完整的 eventTag 列表（25 个）。所有涉及 eventTag 的工具都必须从这里选，不能自己想。',
+  `获取完整的 eventTag 列表（${EVENT_TAG_COUNT} 个）。所有涉及 eventTag 的工具都必须从这里选，不能自己想。`,
   {},
   async () => {
     return {
@@ -235,6 +235,16 @@ server.tool(
           `  搬家/转折 → turning_point`,
           `  公司成立/里程碑 → record（没有组织专用 tag！只能用通用的）`,
           `  团队变动 → work / family`,
+          `  王朝建立/更替 → era / politics`,
+          `  变法、改革、政策 → politics`,
+          `  战争、战役（如安史之乱） → war`,
+          `  和谈、盟约、遣使 → diplomacy`,
+          `  发明、重大工程（如都江堰） → science`,
+          `  著书、思想传播（如《史记》成书） → culture`,
+          `  商贸、农业、货币 → economy`,
+          `  灾害、疫病、迁徙、教育医疗 → society`,
+          `  亲人去世 → death`,
+          `  🔴 上面 9 个是「时代/公共事件」类，别拿个人情绪去套：安史之乱是 war，不是 sad`,
         ].join('\n')
       }]
     }
@@ -2014,14 +2024,14 @@ server.tool(
     所以查好友前可以先调 qingshi_friend_list（checkCareer=true）或用 qingshi_search_user 确认对方是否开放默认生涯。
   keyword（可选）：关键词过滤（标题/内容）
   yearStart / yearEnd（可选）：按年份范围过滤（如 2020 / 2026）
-  eventTag（可选）：按 eventTag 过滤（必须从 25 个里选）
+  eventTag（可选）：按 eventTag 过滤（必须从 ${EVENT_TAG_COUNT} 个里选）
   page / pageSize（可选）：本地分页；不传则返回全部`,
   {
     targetUid: z.string().optional().describe('查谁的，不填=查自己'),
     keyword: z.string().optional().describe('关键词过滤'),
     yearStart: z.number().optional().describe('起始年份（如 2020）'),
     yearEnd: z.number().optional().describe('结束年份（如 2026）'),
-    eventTag: z.string().optional().describe('eventTag，必须从 25 个选'),
+    eventTag: z.string().optional().describe(`eventTag，必须从 ${EVENT_TAG_COUNT} 个选`),
     page: z.number().optional().describe('第几页，默认 1（仅传 pageSize 时生效）'),
     pageSize: z.number().optional().describe('每页条数，默认 20'),
   },
@@ -2035,7 +2045,7 @@ server.tool(
     if (eventTag) {
       safeTag = normalizeEventTag(eventTag)
       if (!safeTag) {
-        return { content: [{ type: 'text', text: `🔴 eventTag="${eventTag}" 不在 25 个合法列表里！请先调 qingshi_event_tags 看完整列表。` }] }
+        return { content: [{ type: 'text', text: `🔴 eventTag="${eventTag}" 不在 ${EVENT_TAG_COUNT} 个合法列表里！请先调 qingshi_event_tags 看完整列表。` }] }
       }
     }
 
@@ -2209,7 +2219,7 @@ server.tool(
     keyword: z.string().optional().describe('关键词过滤'),
     yearStart: z.number().optional().describe('起始年份'),
     yearEnd: z.number().optional().describe('结束年份'),
-    eventTag: z.string().optional().describe('eventTag，必须从 25 个选'),
+    eventTag: z.string().optional().describe(`eventTag，必须从 ${EVENT_TAG_COUNT} 个选`),
   },
   async ({ orgId, keyword, yearStart, yearEnd, eventTag }) => {
     const loginErr = await requireLogin()
@@ -2326,7 +2336,7 @@ server.tool(
 //     // 归属二选一：
 //     uid: 目标uid(个人) | of_type:"organization"+org_id(组织)
 //   🔴 阶段事件必须有 end_date + is_Stage=true
-//   🔴 event_tag 必须从 25 个选！调 event_tags 看列表
+//   🔴 event_tag 必须是 lib/event-tags.js 里的合法值！调 event_tags 看列表
 //   🔴 组织事件 = org_manager 权限，个人事件 = can_manage_target_user
 //   后端额外校验：文字审核 + 媒体文件存在性 + share_uids 包含归属人
 //   返回: { code, message, event_id, data: { event_id, event_data } }
@@ -2338,13 +2348,13 @@ server.tool(
 🔴 **硬规则：必须先跟用户确认内容！**
 agent 不能自己偷偷写生涯 —— 写完草稿后让用户确认，确认后再调这个工具。
 
-🔴 **eventTag 必须从 25 个里选！** 先调 qingshi_event_tags 看列表。
+🔴 **eventTag 必须从 ${EVENT_TAG_COUNT} 个里选！** 先调 qingshi_event_tags 看列表。
 
 🔴 **字段命名用 snake_case**（后端 normalize 读 snake_case）：
   title（必填） / content（选填，≤2000字）
   start_date（必填）/ end_date（阶段事件必填）
   is_Stage（true=阶段事件，默认 false）
-  event_tag（必填，25 个里选）
+  event_tag（必填，${EVENT_TAG_COUNT} 个里选）
   location（选填：{ name, address }）
   media_list（选填：[{ upload_file_id }]）
 
@@ -2359,7 +2369,7 @@ agent 不能自己偷偷写生涯 —— 写完草稿后让用户确认，确认
     content: z.string().optional().describe('事件内容（≤2000字）'),
     startDate: z.string().describe('开始时间（必填，格式：1999-01-01 / -551-05-01 / 1999）'),
     endDate: z.string().optional().describe('结束时间（阶段事件必填）'),
-    eventTag: z.string().describe('eventTag（必填，25 个里选）'),
+    eventTag: z.string().describe(`eventTag（必填，${EVENT_TAG_COUNT} 个里选）`),
     isStage: z.boolean().optional().describe('是否阶段事件，默认 false'),
     confirm: z.boolean().optional().describe('用户明确同意后传 true；不传=只预览不写入'),
     location: z.object({
@@ -3690,7 +3700,7 @@ server.tool(
   `推送照片分组结果（全量重写计划）。
 
 🔴 每次都必须传完整的分组，不能只传改动的那几组。
-🔴 eventTag 必须从 25 个里选（先调 qingshi_event_tags）。
+🔴 eventTag 必须从 ${EVENT_TAG_COUNT} 个里选（先调 qingshi_event_tags）。
 🔴 itemIds 用 qingshi_import_local_start / import_status 里的 item_id。
 
 🔴 时间优先级（最高）：
@@ -3791,7 +3801,7 @@ server.tool(
       }
       const tag = normalizeEventTag(ev.eventTag)
       if (!tag) {
-        return { content: [{ type: 'text', text: `🔴 第 ${no} 组 eventTag="${ev.eventTag}" 不合法！先调 qingshi_event_tags 看 25 个合法值。` }] }
+        return { content: [{ type: 'text', text: `🔴 第 ${no} 组 eventTag="${ev.eventTag}" 不合法！先调 qingshi_event_tags 看 ${EVENT_TAG_COUNT} 个合法值。` }] }
       }
       if (!datePattern.test(String(ev.startDate || '').trim())) {
         return { content: [{ type: 'text', text: `🔴 第 ${no} 组「${ev.title}」开始日期不合法：${ev.startDate || '(空)'}` }] }

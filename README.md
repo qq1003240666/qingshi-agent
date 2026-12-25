@@ -9,7 +9,7 @@
 - 与 **「青史永存」小程序** 配套使用，读写同一个青史账号
 - 一套代码，多客户端：Trae / Cursor / Claude Desktop / WorkBuddy / DeepSeek Harness
 - 纯 MCP 层：只做参数转译、鉴权和格式化，业务全部调用青史官方后端接口
-- **当前稳定版本：0.31.1**（以 `package.json` 为准；装好后可以调 `qingshi_ping` 看实际运行的版本号）
+- **当前稳定版本：0.32.0**（以 `package.json` 为准；装好后可以调 `qingshi_ping` 看实际运行的版本号）
 
 ---
 
@@ -457,7 +457,7 @@ AI：qingshi_event_comments(eventId) 查一次；要回复再用 qingshi_event_c
 | 工具 | 作用 |
 |---|---|
 | `qingshi_ping` | 连通性、登录状态、eventTag 数量 |
-| `qingshi_event_tags` | 25 个合法 eventTag（所有写操作必须从这里选） |
+| `qingshi_event_tags` | 34 个合法 eventTag（所有写操作必须从这里选；后 9 个是历史/宏观类，带用途说明） |
 | `qingshi_login` | 本地登录页（手机号验证码 / 微信扫码） |
 | `qingshi_guide` | 按主题读取使用指南（`AGENT_GUIDE.md` 的入口），AI 不确定怎么调时先看它 |
 
