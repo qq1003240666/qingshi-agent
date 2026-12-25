@@ -1,6 +1,6 @@
 # 青史 AI Agent 隐私说明
 
-> 适用版本：0.31.0（`server.mjs` 67 个工具）
+> 适用版本：0.31.1（`server.mjs` 67 个工具）
 > 本文只描述**代码实际行为**。如果这里写的和代码不一致，以代码为准，并且这是需要修的 bug。
 > 配套阅读：[README.md](README.md)（安装与使用）、[AGENT_GUIDE.md](AGENT_GUIDE.md)（AI 怎么用这些工具）。
 

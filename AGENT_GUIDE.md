@@ -44,7 +44,7 @@
 | 查询家庭关系 | `qingshi_me` → `qingshi_family_all` → 需要称谓换算时 `qingshi_kinship` |
 | 处理审批 | `qingshi_message_unread_count` → `qingshi_message_list(unreadOnly=true)` → `qingshi_message_detail` → 用户逐条确认 → `qingshi_message_approve(confirm=true)` |
 | 创建时光胶囊 | 整理标题 / 正文 / 接收人 / 解锁日期 → 复述确认 → `qingshi_time_capsule_create(confirm=true)` |
-| 邀请共同经历人 | `qingshi_friend_list` 解析 uid → 确认 `event_id` → `qingshi_event_invite(confirm=true)` |
+| 邀请共同经历人 | 解析 uid（好友/家人用 `qingshi_friend_list`、`qingshi_kinship`；虚拟用户用 `qingshi_manageable_list`）→ 确认 `event_id` → `qingshi_event_invite(confirm=true)` → 虚拟用户再走一次自己的审批 |
 | 分享一批经历 | `qingshi_career_list` 选事件 → 确认标题与范围 → `qingshi_share_create(confirm=true)` |
 
 **共同规则**
@@ -161,11 +161,23 @@ qingshi_career_list / qingshi_career_detail 拿到 event_id
 
 | 动作 | 工具 | 注意 |
 |---|---|---|
-| 邀请共同经历人 | `qingshi_event_invite` | 对方（或其管理者）同意后才进入 TA 的生涯，不可撤回 |
+| 邀请共同经历人 | `qingshi_event_invite` | 正式用户和虚拟用户都可以邀请；对方（或其管理者）同意后才进入 TA 的生涯，不可撤回。虚拟用户的审批人通常就是你自己，见下 |
 | 事件隐私 | `qingshi_event_privacy_set` | 需 `confirm` |
 | 评论 / 点赞 | `qingshi_event_comment_add` / `qingshi_event_like` | 需 `confirm`；点赞只累加，没有取消，别重复点 |
 | 删评论 | `qingshi_event_comment_delete` | 只能删自己的 |
 | 改资料 | `qingshi_profile_update` | 需 `confirm`；改别人的要先确认可代管 |
+
+**共同经历：正式用户和虚拟用户都支持**
+
+- 被邀请人可以是**正式注册用户**（好友/家人），也可以是**虚拟用户**（族谱/组织里未注册的占位，例如历史人物档案）。
+- 虚拟用户必须是你当前登录账号**能代管**的；工具会先查可管理列表，不在里面的会被直接拒绝（不会把请求发给后端）。
+  可管理范围用 `qingshi_manageable_list` 看，里面单独列出「虚拟用户」一组。
+- 问虚拟用户的代管权限时不要按 uid 首位数字判断（1 开头是正式用户、2 开头是虚拟用户的习惯），以可管理列表为准。
+- 虚拟用户的审批人**就是能管理它的人（通常是你自己）**，所以邀请发出后审批消息会进你自己的消息列表：
+  `qingshi_message_unread_count` → `qingshi_message_list(unreadOnly=true)` → `qingshi_message_detail`
+  → 用户明确同意「代为同意」后 `qingshi_message_approve(confirm=true)`。**不要自动批**。
+- 同一个事件里，归属人本人、已经是共同经历人、已有待确认邀请的人都会被自动跳过，不会重复发起。
+- 后端还会过滤「没有生日」或「生卒年不覆盖事件时间区间」的人，结果里会点名说明被过滤的是谁。
 
 ---
 

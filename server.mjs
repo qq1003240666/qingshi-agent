@@ -1706,6 +1706,24 @@ server.tool(
   }
 )
 
+// ─── 虚拟用户（未注册的族谱占位）────────────────────────────────
+// 后端把「虚拟用户」单独存在一张表里：uid 习惯上是 2 开头（正式用户是 1 开头），
+// 但**不能只靠首位数字判断**，能不能代管要看 /get_manageable_tmp_user_list。
+// 返回 Set；查询失败返回 null —— 调用方必须按「无法确认」处理，不能当成「没有任何虚拟用户」，
+// 否则一次接口抖动就会把合法的虚拟用户邀请判成越权。
+async function fetchManageableTmpUidSet() {
+  const res = await request.httpRequest('/get_manageable_tmp_user_list', {})
+  if (!res || res.code !== 200) return null
+  const d = fmtData(res) || {}
+  const list = Array.isArray(d) ? d : (d.list || d.items || [])
+  const set = new Set()
+  for (const item of list) {
+    const uid = typeof item === 'string' ? item : (item?.uid || item?.tmp_uid || '')
+    if (uid) set.add(String(uid))
+  }
+  return set
+}
+
 // ─── 7. qingshi_manageable_list ────────────────────────────────────
 // 🔗 后端 A: POST /family_tree/get_all_family_data  鉴权 ✅
 //   Body: { select_uid: 当前uid }
@@ -1752,19 +1770,9 @@ server.tool(
     }
 
     // ② 虚拟用户（后端返回的是纯 uid 字符串数组，不是对象！）
-    const tmpUids = new Set()
-    const tmpRes = await request.httpRequest('/get_manageable_tmp_user_list', {})
-    const tmpErr = fmtError(tmpRes)
-    if (tmpErr) {
-      parts.push(`⚠️ 虚拟用户查询失败：${tmpErr}`)
-    } else {
-      const tmpData = fmtData(tmpRes) || {}
-      const rawList = Array.isArray(tmpData) ? tmpData : (tmpData.list || tmpData.items || [])
-      rawList.forEach(item => {
-        const uid = typeof item === 'string' ? item : (item?.uid || item?.tmp_uid || '')
-        if (uid) tmpUids.add(String(uid))
-      })
-    }
+    const tmpSet = await fetchManageableTmpUidSet()
+    if (!tmpSet) parts.push('⚠️ 虚拟用户查询失败：可管理虚拟用户列表这次没取到，下面可能漏人')
+    const tmpUids = tmpSet || new Set()
 
     // ③ 批量查资料（每 100 个 uid 一批，接口单次上限 100）
     const allUids = Array.from(new Set([...familyUids, ...tmpUids]))
@@ -5520,10 +5528,23 @@ server.tool(
 // ─── 50. qingshi_event_invite ─────────────────────────────────────
 server.tool(
   'qingshi_event_invite',
-  '邀请共同经历人：把某条生涯事件分享给好友/家人，对方（或其管理者）审批同意后，这条事件会出现在对方的生涯时间轴里。必须让用户明确确认后再传 confirm=true。',
+  `邀请共同经历人：把某条生涯事件分享给好友、家人或虚拟用户，对方（或其管理者）审批同意后，这条事件会出现在对方的生涯时间轴里。
+
+🔴 邀请发出后不能撤回，必须先让用户明确确认再传 confirm=true。
+
+支持两类被邀请人（不要只看 uid 首位数字判断能不能邀请）：
+  · 正式注册用户：通常是好友 / 家人。
+  · 虚拟用户：族谱或组织里的未注册占位（例如「华夏通史」里的历史人物档案）。
+    虚拟用户必须是你（当前登录人）**能代管**的，不在可管理列表里会被拒绝。
+    它的审批人是能管理它的人（通常就是你本人），所以审批消息会出现在**你自己的**消息列表里。
+    需要代为同意时：先用 qingshi_message_list / qingshi_message_detail 给用户看清是哪条，
+    用户明确同意后再 qingshi_message_approve(confirm=true)，不要自动批。
+
+会自动跳过、不会重复发起：事件归属人本人、已经是共同经历人（share_uids）、已有待确认邀请（invite_uids）。
+后端还会过滤掉「没有生日 / 生卒年不覆盖事件时间区间」的人，被过滤的人不会进入待确认名单。`,
   {
     eventId: z.string().describe('事件 ID（qingshi_event_add 或 qingshi_career_list 返回）'),
-    targetUids: z.array(z.string()).min(1).max(20).describe('被邀请人 uid 列表（正式用户）；用户只给名字/备注时，先用 qingshi_friend_list 或 qingshi_kinship 解析成 uid'),
+    targetUids: z.array(z.string()).min(1).max(20).describe('被邀请人 uid 列表，正式用户和虚拟用户都可以；用户只给名字/备注时，先用 qingshi_manageable_list / qingshi_friend_list / qingshi_kinship 解析成 uid'),
     confirm: z.boolean().describe('用户明确同意发出邀请后传 true'),
   },
   async ({ eventId, targetUids, confirm }) => {
@@ -5544,44 +5565,129 @@ server.tool(
       (Array.isArray(targetUids) ? targetUids : []).map((uid) => String(uid || '').trim()).filter(Boolean),
     ))
     if (!targets.length) return { content: [{ type: 'text', text: '🔴 至少需要一位被邀请人' }] }
-    const invalid = targets.filter((uid) => !/^1\d+$/.test(uid))
-    if (invalid.length) {
+
+    // ① 只校验格式：uid 是纯数字。用户类型（正式 / 虚拟）不靠首位数字卡，
+    //    真正的判断是下面查「可管理虚拟用户列表」和后端的权限校验。
+    const badFormat = targets.filter((uid) => !/^\d{6,32}$/.test(uid))
+    if (badFormat.length) {
       return {
         content: [{
           type: 'text',
-          text: `🔴 被邀请人必须是正式用户 uid：${invalid.join('、')}。如果用户给的是名字或备注，请先用 qingshi_friend_list / qingshi_kinship 解析成 uid。`,
+          text: `🔴 这些不是有效 uid：${badFormat.join('、')}。如果用户给的是名字或备注，请先用 qingshi_manageable_list / qingshi_friend_list / qingshi_kinship 解析成 uid。`,
         }],
       }
     }
 
+    // ② 非 1 开头的按虚拟用户处理：必须出现在「我能代管的虚拟用户」列表里
+    const maybeVirtual = targets.filter((uid) => !uid.startsWith('1'))
+    let tmpSet = null
+    if (maybeVirtual.length) {
+      tmpSet = await fetchManageableTmpUidSet()
+      if (!tmpSet) {
+        return {
+          content: [{
+            type: 'text',
+            text: '🔴 暂时查不到「你能代管的虚拟用户」列表，无法确认代管权限，这次没有发出任何邀请。请稍后重试。',
+          }],
+        }
+      }
+      const notMine = maybeVirtual.filter((uid) => !tmpSet.has(uid))
+      if (notMine.length) {
+        return {
+          content: [{
+            type: 'text',
+            text: `🔴 这些人不在你能代管的虚拟用户里，不能替你发起邀请：${notMine.join('、')}。\n· 虚拟用户只能邀请自己账号能管理的人；先确认归属，或用 qingshi_manageable_list 查看可管理范围。`,
+          }],
+        }
+      }
+    }
+
+    // ③ 先读事件现状：拿到归属人和已有的共同经历人 / 待确认邀请，避免重复发起
+    const evRes = await request.httpRequest('/get_event', { event_id: id })
+    const evErr = fmtError(evRes)
+    if (evErr) return { content: [{ type: 'text', text: `🔴 查不到这条事件，邀请没有发出：${evErr}` }] }
+    const evRaw = fmtData(evRes) || {}
+    const ev = evRaw.event_data || evRaw
+    const ownerUid = String(ev.of_uid || ev.of_id || ev.uid || '')
+    const shareUids = new Set((Array.isArray(ev.share_uids) ? ev.share_uids : []).map(String))
+    const inviteUids = new Set((Array.isArray(ev.invite_uids) ? ev.invite_uids : []).map(String))
+
+    const profiles = await fetchProfiles(targets)
+    const nameOf = (uid) => {
+      const hit = (profiles.get(String(uid)) || {}).nickname
+      if (hit) return hit
+      return tmpSet && tmpSet.has(uid) ? '虚拟用户（未记录姓名）' : String(uid)
+    }
+
+    const skipped = []
+    const pending = targets.filter((uid) => {
+      if (uid === ownerUid) {
+        skipped.push([uid, '事件归属人本人，不需要邀请'])
+        return false
+      }
+      if (shareUids.has(uid)) {
+        skipped.push([uid, '已经是共同经历人'])
+        return false
+      }
+      if (inviteUids.has(uid)) {
+        skipped.push([uid, '已经发过邀请，正在等对方确认'])
+        return false
+      }
+      return true
+    })
+
+    if (!pending.length) {
+      const lines = ['🔴 没有需要邀请的人，这次没有发出任何邀请：']
+      for (const [uid, why] of skipped) lines.push(`  · ${nameOf(uid)}：${why}`)
+      lines.push('', '如果确认要再邀请一次，请先让用户核对事件和人员。')
+      return { content: [{ type: 'text', text: lines.join('\n') }] }
+    }
+
     const result = await request.httpRequest('/add_event_share', {
       event_id: id,
-      target_uids: targets,
+      target_uids: pending,
     })
     const err = fmtError(result)
     if (err) return { content: [{ type: 'text', text: `🔴 邀请失败：${err}` }] }
 
     const data = fmtData(result) || {}
-    const inviteUids = (Array.isArray(data.invite_uids) ? data.invite_uids : targets).map(String)
-    const profiles = await fetchProfiles(targets)
-    const names = targets.map((uid) => (profiles.get(String(uid)) || {}).nickname || uid)
+    const pendingAll = (Array.isArray(data.invite_uids) ? data.invite_uids : pending).map(String)
+    // 后端按「生日 / 生卒年覆盖事件时间」过滤，没进待确认名单的就是被它挡下的
+    const filteredOut = pending.filter((uid) => !pendingAll.includes(uid))
+    const virtualInvolved = targets.filter((uid) => tmpSet && tmpSet.has(uid))
 
+    const eventLabel = ev.title
+      ? `${ev.title}${ev.start_date ? `（${String(ev.start_date).slice(0, 10)}）` : ''}`
+      : id
     const lines = [
       '✅ 共同经历邀请已发出',
       '',
-      `事件：${id}`,
-      `被邀请：${names.join('、')}（${targets.length} 人）`,
-      `当前待确认：${inviteUids.length} 人`,
-      '',
-      '接下来：',
-      '  · 审批消息会发给被邀请人本人或其管理者（如父母/监护人），不是一定发给被邀请人。',
-      '  · 对方同意后，这条事件会进入 TA 的生涯时间轴；拒绝后仍可重新邀请。',
-      '  · 目前没有撤回邀请的接口，发出前请确认清楚。',
+      `事件：${eventLabel}`,
+      `被邀请：${pending.map(nameOf).join('、')}（${pending.length} 人）`,
+      `当前待确认：${pendingAll.length} 人`,
     ]
+    if (skipped.length) {
+      lines.push('', '已跳过（没有重复发起）：')
+      for (const [uid, why] of skipped) lines.push(`  · ${nameOf(uid)}：${why}`)
+    }
+    if (filteredOut.length) {
+      lines.push('', `⚠️ 后端过滤掉 ${filteredOut.length} 人（缺生日，或生卒年不覆盖事件时间）：${filteredOut.map(nameOf).join('、')}`)
+    }
+
+    lines.push('', '接下来：')
+    lines.push('  · 审批消息会发给被邀请人本人或其管理者（如父母/监护人），不是一定发给被邀请人。')
+    if (virtualInvolved.length) {
+      lines.push(`  · ${virtualInvolved.map(nameOf).join('、')} 是虚拟用户，审批人就是能管理它的人（通常是你自己）：`)
+      lines.push('    审批消息会出现在你的消息列表里，需要代为同意时先让用户确认是哪条，再调 qingshi_message_approve(confirm=true)。')
+    }
+    lines.push('  · 对方同意后，这条事件会进入 TA 的生涯时间轴；拒绝后仍可重新邀请。')
+    lines.push('  · 目前没有撤回邀请的接口，发出前请确认清楚。')
 
     const block = internalBlock([
       ['event_id', id],
-      ['被邀请 uid', targets.join(',')],
+      ['归属 uid', ownerUid],
+      ['被邀请 uid', pending.join(',')],
+      ['跳过 uid', skipped.map(([uid]) => uid).join(',')],
     ])
     if (block) {
       lines.push('')
